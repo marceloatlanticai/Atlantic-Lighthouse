@@ -97,8 +97,30 @@ def _env_domains(name: str) -> list[str]:
     return out
 
 
-def registry(iso: str = "") -> list[dict]:
-    """The trusted sources for a scan of market `iso` ("" = worldwide).
+# A BRAND'S OWN PUBLISHED NUMBERS, FOR A BRIEF ABOUT THAT BRAND (29 Nov).
+# A brief about Pinterest otherwise gets no Pinterest data at all: its pins are
+# never scraped (its terms), and the Trends API waits on a token. What Pinterest
+# publishes itself — Pinterest Predicts and its business site, its newsroom, its
+# investor reports — is public and official. It is trusted ONLY for a brief
+# about Pinterest (elsewhere it is a platform marketing itself), and it goes
+# through the same checks as every figure: inside the window, found again on
+# the page it links to.
+OWN_SOURCES = {
+    "pinterest": {"name": "Pinterest", "kind": "brand", "added": "lighthouse",
+                  "domains": ("business.pinterest.com", "newsroom.pinterest.com",
+                              "investor.pinterestinc.com")},
+}
+
+
+def own_sources(brand: str = "") -> list[dict]:
+    """The brand's own publications, when the brief is about one that has them."""
+    b = str(brand or "").lower()
+    return [dict(v) for k, v in OWN_SOURCES.items() if k in b]
+
+
+def registry(iso: str = "", brand: str = "") -> list[dict]:
+    """The trusted sources for a scan of market `iso` ("" = worldwide) — and,
+    for a brief about a brand in OWN_SOURCES, that brand's own publications.
 
     Two switches in the secrets, so the list can change without a deploy:
       LH_TRUSTED_EXTRA = "nature.com, mckinsey.com"   adds sources
@@ -119,12 +141,17 @@ def registry(iso: str = "") -> list[dict]:
         if d not in have and d not in off:
             out.append({"name": d, "domains": (d,), "kind": "added", "added": "secrets"})
             have.add(d)
+    for src in own_sources(brand):
+        doms = tuple(d for d in src["domains"] if d not in have and d not in off)
+        if doms:
+            out.append(dict(src, domains=doms))
+            have.update(doms)
     return out
 
 
-def domains_for(iso: str = "") -> list[str]:
+def domains_for(iso: str = "", brand: str = "") -> list[str]:
     """Bare domains, the form web search's allowed_domains expects."""
-    return [d for s in registry(iso) for d in s["domains"]]
+    return [d for s in registry(iso, brand) for d in s["domains"]]
 
 
 def host_of(url: str) -> str:
@@ -745,7 +772,7 @@ def search_numbers(client, model: str, *, brand: str, category: str, product: st
     "skipped", "model", "months"}. `error` is a sentence for the reader when the
     search could not run; an empty `items` with no error means it ran and found
     nothing in the window, which is an answer too."""
-    srcs = registry(iso)
+    srcs = registry(iso, brand)
     doms = [d for s in srcs for d in s["domains"]]
     out = {"items": [], "dropped": [], "queries": [], "domains": doms, "searches": 0,
            "error": "", "skipped": [], "model": model, "months": int(months or 0),

@@ -9399,8 +9399,9 @@ def _sv_sections(res: dict, sigs: list, category: str, which: tuple, mode: str =
             _doms = _nb.get("domains") or []
             if _doms and mode == "screen":
                 _names = []
+                _known = (list(_lhsrc.TRUSTED) + list(getattr(_lhsrc, "OWN_SOURCES", {}).values())) if _lhsrc else []
                 for d in _doms:
-                    _s = _lhsrc.source_for("https://" + d, sources=_lhsrc.TRUSTED) if _lhsrc else None
+                    _s = _lhsrc.source_for("https://" + d, sources=_known) if _lhsrc else None
                     _nm = (_s or {}).get("name") or d
                     if _nm not in _names:
                         _names.append(_nm)
