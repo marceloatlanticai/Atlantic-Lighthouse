@@ -7971,6 +7971,11 @@ def _sv_trend_history(active: str, trends: list, category: str = "", product: st
     return ages, faded
 
 
+def _sv_bkey(s) -> str:
+    """A brand as a key: "HoneyBook", "Honeybook" and " honeybook " are one brand."""
+    return re.sub(r"\s+", " ", str(s or "").strip().lower())
+
+
 def _sv_list_briefs(active: str, limit: int = 40) -> list:
     """All archived briefs for a client, newest first — for the Archive section."""
     out = []
@@ -7990,10 +7995,18 @@ def _sv_list_briefs(active: str, limit: int = 40) -> list:
             # that are ABOUT what you are looking at.
             if not full.get("_overview"):
                 continue
-            _key = str(active or "").strip().lower()
-            _cli = str(full.get("_client", "") or "").strip().lower()
-            _brd = str(full.get("brand", "") or "").strip().lower()
-            if _key not in (_cli, _brd):
+            # BRAND FIRST (29 Nov). Matching the client OR the brand still left
+            # every brief filed under the sidebar's client: a HoneyBook run made
+            # with "Rambler" in the sidebar sat in Rambler's Archive, and a
+            # Pinterest brief filed by the Live dig (client "Pinterest") never
+            # reached the Overview, whose sidebar only offers Rambler and Heinz —
+            # so the next Pinterest brief's Tideline thought it was the first.
+            # A brief now belongs to the brand it names; the client it was filed
+            # under counts only when it names none (the oldest briefs).
+            _key = _sv_bkey(active)
+            _cli = _sv_bkey(full.get("_client", ""))
+            _brd = _sv_bkey(full.get("brand", ""))
+            if (_brd or _cli) != _key:
                 continue
             out.append({
                 "saved_at":  full.get("saved_at", "") or rec.get("timestamp", ""),
@@ -10900,6 +10913,11 @@ def render_simple_view():
         _hit = next((c for c in CLIENTS if c.strip().lower() == _typed_brand.lower()), "")
         if _hit:
             _active = _hit
+    # WHAT THE ARCHIVE IS ABOUT: the brand being searched, not the sidebar's
+    # client (which only ever offers Rambler and Heinz). The Archive, the
+    # questions asked before, the waiting screen's "last scan found", the
+    # Tideline and the "running since" labels all read it.
+    _akey = _typed_brand or _active
     _prof = _SV_PROFILES.get(_active, {
         "category": _cc.get("label", "the category"),
         "tagline":  _cc.get("tagline", ""),
@@ -11748,7 +11766,7 @@ button[kind="primary"], [data-testid="stBaseButton-primary"],
         for _ti, (_tl, _tq) in enumerate(_chips):
             _tc[_ti + 1].button(_tl, key=f"sv_try_{_ti}", on_click=_sv_set_q, args=(_tq,),
                                 use_container_width=True)
-        _asked = _sv_asked_before(_active)
+        _asked = _sv_asked_before(_akey)
         if _asked:
             st.markdown('<div class="sv-asked"><b>Asked before</b>' + "".join(
                 f'<i>{e(a["day"])}</i><a href="{e(a["url"])}" target="_blank" '
@@ -11771,11 +11789,11 @@ button[kind="primary"], [data-testid="stBaseButton-primary"],
         # last scan of this same search found. Done here, before anything
         # blocks, because it is a Supabase call.
         try:
-            _past = _sv_list_briefs(_active, limit=12)
+            _past = _sv_list_briefs(_in_brand or _akey, limit=12)
         except Exception as _pexc:
             print(f"[overview] archive unavailable for the waiting screen: {_pexc}")
             _past = []
-        _exp_col, _exp_wri = _sv_expected_scan(_active, briefs=_past)
+        _exp_col, _exp_wri = _sv_expected_scan(_in_brand or _akey, briefs=_past)
         _eta_txt = _sv_eta(_exp_col + _exp_wri)
         _prev_titles, _prev_ago = _sv_last_currents(_past, _in_cat or _prof["category"],
                                                     _in_prod)
@@ -12216,7 +12234,7 @@ button[kind="primary"], [data-testid="stBaseButton-primary"],
         _m0 = (_res.get("_meta") or {})
         try:
             _res["_tideline"] = _sv_tideline(
-                _active, (_res.get("trends") or [])[:3],
+                _m0.get("brand") or _akey, (_res.get("trends") or [])[:3],
                 category=_m0.get("category", ""), product=_m0.get("product", ""),
                 # `_meta` is assigned further down; `_saved_at` is the same
                 # value and is already resolved here.
@@ -12260,7 +12278,7 @@ button[kind="primary"], [data-testid="stBaseButton-primary"],
         # list, so a brief still renders if the archive is unreachable.
         try:
             _ages, _faded = _sv_trend_history(
-                _active, (_res.get("trends") or [])[:3],
+                _meta.get("brand") or _akey, (_res.get("trends") or [])[:3],
                 category=_meta.get("category", ""),
                 product=_meta.get("product", ""),
                 current_saved_at=_meta.get("saved_at", ""))
@@ -12558,7 +12576,13 @@ button[kind="primary"], [data-testid="stBaseButton-primary"],
     st.markdown('<div class="sv-lead">Each run is kept. Reopen any past report to compare how '
                 'the currents moved — week to week, month to month. Reopening costs nothing; '
                 'it never re-scans.</div>', unsafe_allow_html=True)
-    _archive = _sv_list_briefs(_active)
+    _archive = _sv_list_briefs(_akey, limit=200)
+    _arch_all = bool(st.session_state.get("sv_arch_all"))
+    if _archive:
+        st.markdown(f'<div class="sv-lead" style="margin-top:-6px"><b>{len(_archive)}</b> '
+                    f'brief{"" if len(_archive) == 1 else "s"} about <b>{e(_akey)}</b>'
+                    + ("" if _arch_all or len(_archive) <= 20 else " · the 20 most recent below")
+                    + '</div>', unsafe_allow_html=True)
     if _archive:
         # Header strip
         st.markdown(
@@ -12567,7 +12591,7 @@ button[kind="primary"], [data-testid="stBaseButton-primary"],
             f'text-transform:uppercase;color:{_faint};font-weight:700;">'
             f'<div>Date</div><div>Brand · Category</div><div>Signals</div><div></div></div>',
             unsafe_allow_html=True)
-        for _ai, _a in enumerate(_archive[:20]):
+        for _ai, _a in enumerate(_archive if _arch_all else _archive[:20]):
             _c1, _c2, _c3, _c4 = st.columns([2, 4, 1.3, 1.2], gap="medium")
             _scope = " · ".join(x for x in [_a.get("brand", ""), _a.get("category", "")] if x)
             with _c1:
@@ -12594,6 +12618,13 @@ button[kind="primary"], [data-testid="stBaseButton-primary"],
                     unsafe_allow_html=True)
             st.markdown(f'<div style="border-bottom:1px solid #dddddd;margin:2px 0 8px;"></div>',
                         unsafe_allow_html=True)
+        if len(_archive) > 20:
+            _ta1, _ta2, _ta3 = st.columns([2, 1.4, 2])
+            with _ta2:
+                if st.button("Show the 20 most recent" if _arch_all else f"Show all {len(_archive)} briefs",
+                             key="sv_arch_toggle", use_container_width=True):
+                    st.session_state["sv_arch_all"] = not _arch_all
+                    st.rerun()
         if _res:
             _cc1, _cc2, _cc3 = st.columns([2, 1.4, 2])
             with _cc2:
@@ -12602,8 +12633,8 @@ button[kind="primary"], [data-testid="stBaseButton-primary"],
                         st.session_state.pop(_k, None)
                     st.rerun()
     else:
-        st.markdown('<div class="sv-empty">No reports archived yet — your first run will appear here.</div>',
-                    unsafe_allow_html=True)
+        st.markdown(f'<div class="sv-empty">No brief about {e(_akey)} yet — your first run will appear here. '
+                    f'Type another brand above to see its briefs.</div>', unsafe_allow_html=True)
 
     _svbot.__exit__(None, None, None)
 
