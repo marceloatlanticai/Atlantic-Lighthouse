@@ -7976,8 +7976,24 @@ def _sv_bkey(s) -> str:
     return re.sub(r"\s+", " ", str(s or "").strip().lower())
 
 
-def _sv_list_briefs(active: str, limit: int = 40) -> list:
-    """All archived briefs for a client, newest first — for the Archive section."""
+def _sv_archive_brands() -> list:
+    """Every client ever searched, the most recently searched first:
+    [{"key", "name", "n", "last"}] — `key` is what _sv_list_briefs reads."""
+    seen: dict = {}
+    for b in _sv_list_briefs(None, limit=1000):
+        name = str(b.get("brand") or b.get("client") or "").strip()
+        k = _sv_bkey(name)
+        if not k:
+            continue
+        if k not in seen:                      # newest first: its spelling and its date
+            seen[k] = {"key": k, "name": name, "n": 0,
+                       "last": _sv_pretty_day(str(b.get("saved_at", ""))[:10])}
+        seen[k]["n"] += 1
+    return list(seen.values())
+
+
+def _sv_list_briefs(active: Optional[str], limit: int = 40) -> list:
+    """All archived briefs for a client (None: every client), newest first."""
     out = []
     try:
         for rec in _db.load_all_dispatches():   # newest first
@@ -8003,14 +8019,14 @@ def _sv_list_briefs(active: str, limit: int = 40) -> list:
             # so the next Pinterest brief's Tideline thought it was the first.
             # A brief now belongs to the brand it names; the client it was filed
             # under counts only when it names none (the oldest briefs).
-            _key = _sv_bkey(active)
             _cli = _sv_bkey(full.get("_client", ""))
             _brd = _sv_bkey(full.get("brand", ""))
-            if (_brd or _cli) != _key:
-                continue
+            if active is not None and (_brd or _cli) != _sv_bkey(active):
+                continue                       # active=None: every client
             out.append({
                 "saved_at":  full.get("saved_at", "") or rec.get("timestamp", ""),
-                "brand":     full.get("brand", active),
+                "brand":     full.get("brand", active) or full.get("_client", ""),
+                "client":    full.get("_client", ""),
                 "category":  full.get("category", ""),
                 "product":   full.get("product", ""),
                 "count":     full.get("signal_count", len(full.get("sv_signals") or [])),
@@ -11244,6 +11260,12 @@ button[kind="primary"]:disabled span,
 [data-baseweb="select"] > div {{
   border-radius:{_rad} !important;
 }}
+/* the Archive's client box: black-ruled, blue while it is open (red is for negatives) */
+.st-key-sv_arch_pick [data-baseweb="select"] > div {{
+  background:#ffffff !important; border:1.5px solid #000000 !important; box-shadow:none !important; }}
+.st-key-sv_arch_pick [data-baseweb="select"]:focus-within > div {{ border-color:#0000ff !important; }}
+.st-key-sv_arch_pick [data-baseweb="select"] div {{
+  font-family:{_sans} !important; font-size:14px !important; color:#000000 !important; }}
 /* bordered containers — the "Your hunch" / "Lighthouse reading" boxes */
 [data-testid="stVerticalBlockBorderWrapper"] {{
   border-radius:{_rad} !important;
@@ -12576,11 +12598,55 @@ button[kind="primary"], [data-testid="stBaseButton-primary"],
     st.markdown('<div class="sv-lead">Each run is kept. Reopen any past report to compare how '
                 'the currents moved — week to week, month to month. Reopening costs nothing; '
                 'it never re-scans.</div>', unsafe_allow_html=True)
-    _archive = _sv_list_briefs(_akey, limit=200)
+    # WHOSE BRIEFS (29 Nov). Nothing until a client is chosen: opening the
+    # Lighthouse used to list Rambler's briefs — the sidebar's default — before
+    # anyone had asked for anything. The box lists every client ever searched,
+    # the most recent first, plus "All clients". A search, or a report opened
+    # from a link, chooses its own brand; the box can still be changed after.
+    _ALLC = "__all__"
+    try:
+        _brands = _sv_archive_brands()
+    except Exception as _bexc:
+        print(f"[overview] archive clients unavailable: {_bexc}")
+        _brands = []
+    _bmap = {_b["key"]: _b for _b in _brands}
+    _on_screen = str(_meta.get("brand") or "").strip() if _res else ""
+    _screen_id = f"{_meta.get('saved_at') or _saved_at}|{_on_screen}" if _res else ""
+    if _screen_id and st.session_state.get("_sv_arch_for") != _screen_id:
+        st.session_state["_sv_arch_for"] = _screen_id
+        st.session_state["sv_arch_brand"] = _sv_bkey(_on_screen)
+    _aopts = [""] + ([_ALLC] if _brands else []) + list(_bmap)
+    if st.session_state.get("sv_arch_brand", "") not in _aopts:
+        st.session_state["sv_arch_brand"] = ""
+    _ntot = sum(_b["n"] for _b in _brands)
+
+    def _afmt(k: str) -> str:
+        if k == "":
+            return "Choose a client…"
+        if k == _ALLC:
+            return f"All clients · {_ntot} brief{'' if _ntot == 1 else 's'}"
+        _b = _bmap.get(k) or {"name": k, "n": 0, "last": ""}
+        return f"{_b['name']} · {_b['n']} brief{'' if _b['n'] == 1 else 's'} · last {_b['last']}"
+
+    _pk1, _pk2 = st.columns([1.5, 2.5])
+    with _pk1, st.container(key="sv_arch_pick"):
+        _asel = st.selectbox("Client", _aopts, key="sv_arch_brand", format_func=_afmt,
+                             label_visibility="collapsed")
+    if st.session_state.get("_sv_arch_prev") != _asel:      # a new choice starts at the 20 most recent
+        st.session_state["_sv_arch_prev"] = _asel
+        st.session_state["sv_arch_all"] = False
+    if _asel == _ALLC:
+        _archive = _sv_list_briefs(None, limit=200)
+        _ascope = "from every client"
+    elif _asel:
+        _archive = _sv_list_briefs(_asel, limit=200)
+        _ascope = f"about <b>{e((_bmap.get(_asel) or {}).get('name', _asel))}</b>"
+    else:
+        _archive, _ascope = [], ""
     _arch_all = bool(st.session_state.get("sv_arch_all"))
     if _archive:
-        st.markdown(f'<div class="sv-lead" style="margin-top:-6px"><b>{len(_archive)}</b> '
-                    f'brief{"" if len(_archive) == 1 else "s"} about <b>{e(_akey)}</b>'
+        st.markdown(f'<div class="sv-lead" style="margin-top:4px"><b>{len(_archive)}</b> '
+                    f'brief{"" if len(_archive) == 1 else "s"} {_ascope}'
                     + ("" if _arch_all or len(_archive) <= 20 else " · the 20 most recent below")
                     + '</div>', unsafe_allow_html=True)
     if _archive:
@@ -12625,16 +12691,19 @@ button[kind="primary"], [data-testid="stBaseButton-primary"],
                              key="sv_arch_toggle", use_container_width=True):
                     st.session_state["sv_arch_all"] = not _arch_all
                     st.rerun()
-        if _res:
-            _cc1, _cc2, _cc3 = st.columns([2, 1.4, 2])
-            with _cc2:
-                if st.button("Clear current report", key="sv_clear", use_container_width=True):
-                    for _k in ("sv_result", "sv_signals", "sv_saved_at", "sv_hunch_result"):
-                        st.session_state.pop(_k, None)
-                    st.rerun()
-    else:
-        st.markdown(f'<div class="sv-empty">No brief about {e(_akey)} yet — your first run will appear here. '
-                    f'Type another brand above to see its briefs.</div>', unsafe_allow_html=True)
+    elif not _brands:
+        st.markdown('<div class="sv-empty">No reports archived yet — your first run will appear here.</div>',
+                    unsafe_allow_html=True)
+    elif not _asel:
+        st.markdown('<div class="sv-empty">Choose a client to see their briefs — every client ever '
+                    'searched is in the list, or pick All clients.</div>', unsafe_allow_html=True)
+    if _res:
+        _cc1, _cc2, _cc3 = st.columns([2, 1.4, 2])
+        with _cc2:
+            if st.button("Clear current report", key="sv_clear", use_container_width=True):
+                for _k in ("sv_result", "sv_signals", "sv_saved_at", "sv_hunch_result"):
+                    st.session_state.pop(_k, None)
+                st.rerun()
 
     _svbot.__exit__(None, None, None)
 
