@@ -1540,44 +1540,92 @@ def _run_dataset_id(run) -> Optional[str]:
             or getattr(run, "defaultDatasetId", None))
 
 
+def _x_pick(item: dict, *paths: str):
+    """The first non-empty value among dotted paths ("user_info.screen_name")."""
+    for p in paths:
+        cur = item
+        for k in p.split("."):
+            cur = cur.get(k) if isinstance(cur, dict) else None
+            if cur is None:
+                break
+        if cur not in (None, "", [], {}):
+            return cur
+    return None
+
+
+def _x_int(v) -> int:
+    """Counts arrive as 1234, "1234", "1,234" or "12.3K" depending on the actor."""
+    if isinstance(v, bool) or v is None:
+        return 0
+    if isinstance(v, (int, float)):
+        return int(v)
+    s = str(v).strip().replace(",", "").upper()
+    mult = 1
+    if s.endswith("K"):
+        mult, s = 1_000, s[:-1]
+    elif s.endswith("M"):
+        mult, s = 1_000_000, s[:-1]
+    try:
+        return int(float(s) * mult)
+    except ValueError:
+        return 0
+
+
 def _parse_twitter_items(items: list, client_tag: Optional[str] = None) -> list["Signal"]:
     """Parse tweet items from any Apify Twitter actor into Signal objects.
     Handles field names from both danek/twitter-scraper and apidojo/tweet-scraper.
+
+    30 Nov: the X cards had come in with no @ at all, no likes, and an address
+    built from the bare id (x.com/i/web/status/…) — the danek actor's items
+    now carry the name, the counts and the id under other keys (screen_name at
+    the top or in user_info, favorites, tweet_id). Every known spelling is
+    read, the handle falls back to the address, and the first item's keys ride
+    along (raw_meta "x_keys") so the diagnostic shows what the actor sent.
     """
     signals: list[Signal] = []
-    for item in items:
-        # ── Text ── (covers both actors' field names)
-        text = (
-            item.get("text") or item.get("rawContent") or item.get("full_text")
-            or item.get("fullText") or item.get("content") or item.get("body") or ""
-        )
+    for n_item, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        # ── Text ── (covers every actor's field names)
+        text = str(_x_pick(item, "text", "rawContent", "full_text", "fullText", "content",
+                           "body", "tweet_text", "post_text", "legacy.full_text",
+                           "tweet.full_text", "tweet.text") or "")
+        # ── Author ──
+        author_raw = item.get("author") or item.get("user")
+        handle = _x_pick(item, "author.userName", "author.username", "author.screen_name",
+                         "author.login", "user.screen_name", "user.username", "user.userName",
+                         "user_info.screen_name", "user_info.username", "author_info.screen_name",
+                         "screen_name", "username", "userName", "user_name",
+                         "core.user_results.result.legacy.screen_name")
+        if not handle and isinstance(author_raw, str):
+            handle = author_raw
+        handle = str(handle or "").lstrip("@").strip()
         # ── URL ──
-        tweet_url = (
-            item.get("url") or item.get("twitterUrl") or item.get("tweetUrl")
-            or item.get("tweet_url") or item.get("permanentUrl") or ""
-        )
-        if not tweet_url:
-            _tid = (item.get("id") or item.get("tweet_id") or item.get("id_str") or "")
-            if _tid:
-                tweet_url = f"https://x.com/i/web/status/{_tid}"
+        tweet_url = str(_x_pick(item, "url", "twitterUrl", "tweetUrl", "tweet_url",
+                                "permanentUrl", "link", "post_url") or "")
+        _tid = str(_x_pick(item, "id", "tweet_id", "id_str", "rest_id", "post_id") or "")
+        if not tweet_url and _tid:
+            # With the handle when we have it: the address people would share,
+            # and the one the As posted embed links to.
+            _h = re.sub(r"[^A-Za-z0-9_]", "", handle)
+            tweet_url = (f"https://x.com/{_h}/status/{_tid}" if _h
+                         else f"https://x.com/i/web/status/{_tid}")
+        if not handle:
+            _m = re.search(r"(?:x|twitter)\.com/([A-Za-z0-9_]{1,15})/status/", tweet_url)
+            if _m and _m.group(1).lower() not in ("i", "web"):
+                handle = _m.group(1)
         # ── Timestamp ──
         ts = (
-            item.get("date") or item.get("createdAt") or item.get("created_at")
-            or item.get("timestamp") or datetime.now(tz=timezone.utc).isoformat()
+            _x_pick(item, "date", "createdAt", "created_at", "timestamp", "legacy.created_at")
+            or datetime.now(tz=timezone.utc).isoformat()
         )
-        # ── Author ── (string in danek, object in apidojo)
-        author_raw = item.get("author") or item.get("user") or {}
-        if isinstance(author_raw, dict):
-            handle = (
-                author_raw.get("userName") or author_raw.get("username")
-                or author_raw.get("screen_name") or author_raw.get("login") or ""
-            )
-        else:
-            handle = str(author_raw)
         # ── Engagement ──
-        likes    = item.get("likes")    or item.get("likeCount")    or item.get("favorite_count") or 0
-        retweets = item.get("reposts")  or item.get("retweetCount") or item.get("retweet_count")  or 0
-        replies  = item.get("replies")  or item.get("replyCount")   or item.get("reply_count")    or 0
+        likes = _x_int(_x_pick(item, "likes", "likeCount", "favorite_count", "favorites",
+                               "favoriteCount", "legacy.favorite_count"))
+        retweets = _x_int(_x_pick(item, "reposts", "retweetCount", "retweet_count", "retweets",
+                                  "legacy.retweet_count"))
+        replies = _x_int(_x_pick(item, "replies", "replyCount", "reply_count",
+                                 "legacy.reply_count"))
         # Skip items with no content AND no URL
         if not text and not tweet_url:
             continue
@@ -1587,6 +1635,9 @@ def _parse_twitter_items(items: list, client_tag: Optional[str] = None) -> list[
             f"{text}\n\n"
             f"@{handle} · Likes: {likes:,} · Retweets: {retweets:,} · Replies: {replies:,}"
         ).strip()
+        meta = {"handle": handle, "likes": likes, "retweets": retweets, "replies": replies}
+        if n_item == 0:
+            meta["x_keys"] = sorted(str(k) for k in item.keys())[:24]
         signals.append(Signal(
             id=_make_id(tweet_url or text[:40], str(ts)),
             title=_clean_title(text[:100], content),
@@ -1595,8 +1646,7 @@ def _parse_twitter_items(items: list, client_tag: Optional[str] = None) -> list[
             url=tweet_url,
             timestamp=str(ts),
             client_tag=client_tag,
-            raw_meta={"handle": handle, "likes": likes,
-                      "retweets": retweets, "replies": replies},
+            raw_meta=meta,
         ))
     return signals
 

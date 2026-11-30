@@ -5770,6 +5770,30 @@ def _sv_ig_tags(brand: str, topic: str, product: str = "", focus: str = "",
     return out[:4] if len(out) >= 2 else []
 
 
+def _sv_social_plan(product: str, brand: str, competitors: str, search_terms: str,
+                    focus: str = "", fitems: Optional[list] = None,
+                    xq: Optional[list] = None) -> list:
+    """The four searches X and TikTok get (Instagram asks for tags instead).
+
+    MUST MENTION LEADS (30 Nov). A Pinterest brief with Must mention "women's
+    sports" sent X "women sports Pinterest media", "women sports Social Media"
+    and the question's two searches. X answers a long query with whatever
+    matches part of it — posts about social media, about Pinterest — and Must
+    mention then threw all twenty away: no X card at all. The topic itself,
+    as typed, now comes first; it is what people actually write."""
+    sq = _sv_social_queries(product, brand, competitors, search_terms)[:4]
+    if fitems and _lhref:
+        sq = list(dict.fromkeys(_lhref.with_focus(q, fitems) for q in sq))
+    lead = []
+    if fitems:
+        first = re.split(r"[,;\n/]+|\s+or\s+", focus or "", flags=re.I)[0].strip()
+        if first:
+            lead = [first]
+    if xq:
+        return list(dict.fromkeys(lead + sq[:(1 if lead else 2)] + list(xq)[:2]))[:4]
+    return list(dict.fromkeys(lead + sq))[:4]
+
+
 def _sv_social_queries(product: str, brand: str, competitors: str,
                        search_terms: str) -> list:
     """What to actually ASK TikTok, Instagram and X.
@@ -6019,13 +6043,10 @@ def _sv_gather(search_terms: str, active: str, market: str = DEFAULT_MARKET,
         # the Instagram tags already are. Four queries at three results each
         # costs the same as one query at twelve, and asks four useful questions
         # instead of one useless one.
-        _sq = _sv_social_queries(product, brand, competitors, search_terms)[:4]
-        if _fitems:
-            _sq = list(dict.fromkeys(_lhref.with_focus(q, _fitems) for q in _sq))
-        if _xq:
-            # The question's searches take the last two slots: four queries
-            # either way, so the bill is the same.
-            _sq = list(dict.fromkeys(_sq[:2] + _xq[:2]))
+        # The question's searches take the last two slots, and Must mention —
+        # when there is one — the first: four queries either way, so the bill
+        # is the same. See _sv_social_plan.
+        _sq = _sv_social_plan(product, brand, competitors, search_terms, focus, _fitems, _xq)
 
         def _across(fn, total: int):
             """Run a scraper over each query, merged and de-duplicated by URL."""
@@ -6186,6 +6207,13 @@ def _sv_gather(search_terms: str, active: str, market: str = DEFAULT_MARKET,
             tally[name] = len(sigs)
             if name == "instagram" and _ig_pick.get("tags"):
                 tally["instagram tags"] = " ".join("#" + t for t in _ig_pick["tags"])
+            if name == "twitter":
+                # The keys the X actor sent (ingestion's raw_meta "x_keys"):
+                # when its format changes again, the diagnostic says so.
+                _xk = next(((s.raw_meta or {}).get("x_keys") for s in sigs
+                            if (s.raw_meta or {}).get("x_keys")), None)
+                if _xk:
+                    tally["twitter fields"] = ", ".join(str(k) for k in _xk)
             if progress:
                 progress(name, len(sigs))
     except _FTimeout:
@@ -6270,6 +6298,15 @@ def _sv_gather(search_terms: str, active: str, market: str = DEFAULT_MARKET,
                  if _focus_ok(f"{sg.get('title', '')} {sg.get('content', '')}")]
         if len(_keep) < len(out):
             tally["without the focus words"] = len(out) - len(_keep)
+            # Which networks lost them (30 Nov): "-56" alone could not say that
+            # all twenty X posts were among them.
+            _kept_ids = {id(sg) for sg in _keep}
+            _by_net: dict = {}
+            for sg in out:
+                if id(sg) not in _kept_ids:
+                    _src = str(sg.get("source", "") or "other")
+                    _by_net[_src] = _by_net.get(_src, 0) + 1
+            tally["without the focus words, by network"] = _by_net
         out = _keep
 
     _terms = _sv_terms(search_terms)
@@ -8623,13 +8660,19 @@ def _sv_diagnostics(res: dict):
                     # thing to look at when it comes back thin.
                     if k == "instagram" and _t.get("instagram tags"):
                         _rows.append(f"{'  tags':14} {_t['instagram tags']}  (picked by the fast model)")
+                    if k == "twitter" and _t.get("twitter fields"):
+                        _rows.append(f"{'  fields':14} {_t['twitter fields']}")
                 # What the window took out, after the sources answered.
                 if _t.get("older than the window"):
                     _rows.append(f"{'window':14} -{_t['older than the window']} older than "
                                  f"the window (dropped)")
                 if _t.get("without the focus words"):
+                    _bn = _t.get("without the focus words, by network")
+                    _bn_txt = (" — " + ", ".join(f"{k_} {v_}" for k_, v_ in
+                                                  sorted(_bn.items(), key=lambda x: -x[1]))
+                               if isinstance(_bn, dict) and _bn else "")
                     _rows.append(f"{'must mention':14} -{_t['without the focus words']} without "
-                                 f"the focus words (dropped)")
+                                 f"the focus words (dropped){_bn_txt}")
                 # Pinterest's own Trends API — a lane of its own, outside the tally.
                 _pd = (_result or {}).get("_pinterest")
                 if isinstance(_pd, dict) and _pd:
