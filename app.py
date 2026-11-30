@@ -12178,26 +12178,40 @@ button[kind="primary"], [data-testid="stBaseButton-primary"],
             with _ak2:
                 _ask_go = st.form_submit_button("Set up ↵", use_container_width=True)
         _ask_note = st.session_state.pop("_sv_ask_note", "")
-        if _ask_go and str(_ask_txt or "").strip():
-            with st.spinner("Reading the request…"):
-                _setup, _setup_err = _sv_parse_setup(_ask_txt)
-            if _setup and not (_setup.get("brand") or "").strip():
-                # No brand from the model: one the sentence names that we
-                # know, never the brand of whatever brief was open before.
-                _setup["brand"] = _sv_brand_in_text(
-                    _ask_txt, str(st.session_state.get("sv_brand") or ""))
-                if not _setup["brand"]:
-                    _setup["_no_brand"] = True
-            if _setup:
-                # Into a pending slot and round again: a widget's value can be
-                # written before the widget exists in a run, never after.
-                st.session_state["_sv_fields_from_prompt"] = _setup
-                st.session_state["_sv_ask_note"] = _sv_setup_note(_setup)
-                st.rerun()
+        # EVERYTHING UNDER THE BAR STAYS INSIDE ITS CONTAINER — the note, the
+        # spinner, the warning. Drawn as siblings of the fields, they changed
+        # how many elements stood above the fields from one run to the next:
+        # Set up wrote the note, Run Lighthouse started without it, everything
+        # below moved up one place, and Streamlit kept the previous run's copies
+        # on screen, faded, for the whole scan — a second Product / Market /
+        # Look back row and a grey Run Lighthouse (production, 30 Nov). Inside
+        # the bar's own container, the count below it never changes.
+        with _askbox:
+            if _ask_go and str(_ask_txt or "").strip():
+                with st.spinner("Reading the request…"):
+                    _setup, _setup_err = _sv_parse_setup(_ask_txt)
+                if _setup and not (_setup.get("brand") or "").strip():
+                    # No brand from the model: one the sentence names that we
+                    # know, never the brand of whatever brief was open before.
+                    _setup["brand"] = _sv_brand_in_text(
+                        _ask_txt, str(st.session_state.get("sv_brand") or ""))
+                    if not _setup["brand"]:
+                        _setup["_no_brand"] = True
+                if _setup:
+                    # Into a pending slot and round again: a widget's value can
+                    # be written before the widget exists in a run, never after.
+                    st.session_state["_sv_fields_from_prompt"] = _setup
+                    st.session_state["_sv_ask_note"] = _sv_setup_note(_setup)
+                    st.rerun()
+                else:
+                    st.warning(_setup_err)
+            elif _ask_note:
+                st.markdown(f'<div class="sv-ask-note">{_ask_note}</div>', unsafe_allow_html=True)
             else:
-                st.warning(_setup_err)
-        elif _ask_note:
-            st.markdown(f'<div class="sv-ask-note">{_ask_note}</div>', unsafe_allow_html=True)
+                # The note's place, empty: a run without the note (the scan
+                # itself) replaces it here instead of leaving it faded on
+                # screen until the brief is written.
+                st.empty()
 
     _ic1, _ic2, _ic3, _ic5, _ic6, _ic4 = st.columns([0.95, 1.2, 0.95, 1.2, 1.05, 0.95],
                                                     gap="medium")
