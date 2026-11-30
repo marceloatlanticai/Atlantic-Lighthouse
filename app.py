@@ -10606,10 +10606,12 @@ def _sv_sections(res: dict, sigs: list, category: str, which: tuple, mode: str =
 # a plain card: its words, who said it and the link.
 _SV_SHOW_NETS = ("instagram", "twitter", "tiktok")
 _SV_SHOW_FILL = ("youtube", "reddit")
+# No Reddit here (30 Nov): its embed came up as a blank white frame inside the
+# brief on the first real run (Puma, r/BBallShoes). A Reddit post is words
+# anyway, so it gets the plain card — its text, the subreddit, the link.
 _SV_SHOW_SCRIPTS = {"instagram": "https://www.instagram.com/embed.js",
                     "twitter": "https://platform.twitter.com/widgets.js",
-                    "tiktok": "https://www.tiktok.com/embed.js",
-                    "reddit": "https://embed.reddit.com/widgets.js"}
+                    "tiktok": "https://www.tiktok.com/embed.js"}
 
 
 def _sv_embed_target(net: str, url: str, handle: str = "") -> dict:
@@ -10700,9 +10702,8 @@ def _sv_showcase_html(picks: list, mode: str) -> str:
             embed = (f'<div class="apyt"><iframe src="https://www.youtube-nocookie.com/embed/{e(t["id"])}" '
                      f'title="{e(net)}" loading="lazy" allow="encrypted-media; picture-in-picture" '
                      f'allowfullscreen></iframe></div><div class="apfbtext">{e(txt)}</div>')
-        else:   # reddit
-            embed = (f'<blockquote class="reddit-embed-bq" data-embed-height="520">'
-                     f'<a href="{e(t["url"])}">{e(txt[:160])}</a></blockquote>')
+        else:   # reddit — the plain card (see _SV_SHOW_SCRIPTS)
+            embed = plain
         if screen and t["kind"] in _SV_SHOW_SCRIPTS and t["kind"] not in need:
             need.append(t["kind"])
         eng = p.get("eng") or ""
