@@ -5770,6 +5770,80 @@ def _sv_ig_tags(brand: str, topic: str, product: str = "", focus: str = "",
     return out[:4] if len(out) >= 2 else []
 
 
+# ── X SEARCHES, ASKED FOR (30 Nov) ─────────────────────────────────────────────
+# With Must mention "women's sports", X was still asked three long phrases
+# ("women sports Pinterest media" and the Refine question's two) and answered
+# them with posts that match only part — about social media, about Pinterest.
+# Must mention then dropped 17 of 20. People do not tweet in brief language:
+# the fast model writes four short phrases the way they do, every one carrying
+# the Must mention words so what comes back can survive the filter. Only X,
+# only with Must mention; no answer and the plan above runs as before.
+_SV_X_BANNED = frozenset("""statistics statistic stats market markets marketing strategy strategies
+content research survey report reports data trends trend analysis industry brand brands""".split())
+
+
+def _sv_x_queries(brand: str, topic: str, product: str = "", focus: str = "",
+                  fitems: Optional[list] = None, queries: Optional[list] = None,
+                  market: str = "") -> list:
+    """Up to four short X search phrases that carry the Must mention, or []
+    (then X runs the usual plan). Worker thread: never raises, never touches
+    Streamlit."""
+    key = os.environ.get("ANTHROPIC_API_KEY", "")
+    if not (key and fitems and _lhref and (focus or "").strip()):
+        return []
+    where = market if market and market != "Worldwide" else "the world"
+    fw = " + ".join(" ".join(w) for w in fitems[:1])
+    prompt = (
+        "Search phrases for X (Twitter), for a brand-strategy scan of what people post.\n"
+        f"Brand being studied: {brand or '—'} · Topic: {topic or '—'} · Product: {product or '—'} "
+        f"· Market: {where}\n"
+        f"Must mention: {focus.strip()}\n"
+        f"The brief's own searches: {'; '.join((queries or [])[:3]) or '—'}\n\n"
+        f"Give 4 short X search phrases, 2 to 4 words each, that real people in {where} type "
+        f"when they post about {focus.strip()} — the way they write it in a post, not a "
+        f"headline. Every phrase must contain the words: {fw}. At most one may name "
+        f"{brand or 'the brand'}. No other platform names (Instagram, TikTok, Pinterest, "
+        "Facebook, YouTube), no hashtags, no words like statistics, market, strategy, content.\n"
+        'JSON only: {"queries": ["sober curious life", "going sober curious", '
+        '"sober curious drinks", "sober curious month"]}')
+    try:
+        import anthropic
+        try:
+            client = anthropic.Anthropic(api_key=key, timeout=12.0, max_retries=1)
+        except TypeError:
+            client = anthropic.Anthropic(api_key=key)
+        r = client.messages.create(model=CLAUDE_MODEL_FAST, max_tokens=200,
+                                   messages=[{"role": "user", "content": prompt}])
+        raw = (_extract_json(_msg_text(r)) or {}).get("queries") or []
+    except Exception as exc:
+        print(f"[x] search pick failed: {type(exc).__name__}: {str(exc)[:120]}")
+        return []
+    own = {w for w in re.findall(r"[a-z0-9]+", (brand or "").lower()) if len(w) >= 3}
+    # A banned word that IS the Must mention ("brand activism") stays allowed —
+    # read off the typed text too, since focus_items drops "brand" as filler.
+    fwords = {w for alt in fitems for w in alt} | set(re.findall(r"[a-z0-9]+", focus.lower()))
+    out, branded = [], 0
+    for q in raw if isinstance(raw, list) else []:
+        q = re.sub(r"\s+", " ", str(q).replace("#", " ")).strip()
+        words = re.findall(r"[a-z0-9']+", q.lower())
+        if not (2 <= len(words) <= 6) or len(q) > 60:
+            continue
+        if not _lhref.focus_hit(q, fitems):
+            continue                        # it would never survive Must mention
+        if any(w in _SV_X_BANNED and w not in fwords for w in words):
+            continue
+        plats = {p for p in _SV_IG_PLATFORMS if p in q.lower().replace(" ", "")}
+        if plats - own:
+            continue                        # another platform: posts about it, not people
+        if own & set(words):
+            if branded >= 1:
+                continue
+            branded += 1
+        if q.lower() not in (x.lower() for x in out):
+            out.append(q)
+    return out[:4] if len(out) >= 2 else []
+
+
 def _sv_social_plan(product: str, brand: str, competitors: str, search_terms: str,
                     focus: str = "", fitems: Optional[list] = None,
                     xq: Optional[list] = None) -> list:
@@ -5905,6 +5979,7 @@ def _sv_gather(search_terms: str, active: str, market: str = DEFAULT_MARKET,
     # The Instagram lane writes the tags it asked for here (a worker must not
     # touch `tally` while this thread reads it); copied over once it lands.
     _ig_pick: dict = {}
+    _x_pick: dict = {}          # the same, for X's searches
 
     # A search phrase is usually three or four words — "Sports Lager Beer". Given
     # to an API whole it can be too narrow (Reddit and GDELT read it as AND, and
@@ -6048,7 +6123,7 @@ def _sv_gather(search_terms: str, active: str, market: str = DEFAULT_MARKET,
         # is the same. See _sv_social_plan.
         _sq = _sv_social_plan(product, brand, competitors, search_terms, focus, _fitems, _xq)
 
-        def _across(fn, total: int):
+        def _across(fn, total: int, queries: Optional[list] = None):
             """Run a scraper over each query, merged and de-duplicated by URL."""
             # THE QUERIES RUN IN PARALLEL, LIKE EVERYTHING ELSE HERE.
             # The first version looped over them, and each loop turn is a full
@@ -6057,10 +6132,11 @@ def _sv_gather(search_terms: str, active: str, market: str = DEFAULT_MARKET,
             # twenty-second network into eighty, and the scan went from 1m50 to
             # 2m20. Same lesson as the sources themselves: this is network
             # waiting, not computation, so it parallelises for free.
-            per = max(3, total // max(1, len(_sq)))
+            _qs = list(queries or _sq)
+            per = max(3, total // max(1, len(_qs)))
             seen, out, errs = set(), [], []
-            with ThreadPoolExecutor(max_workers=len(_sq) or 1) as qpool:
-                qfuts = {qpool.submit(fn, q, per): q for q in _sq}
+            with ThreadPoolExecutor(max_workers=len(_qs) or 1) as qpool:
+                qfuts = {qpool.submit(fn, q, per): q for q in _qs}
                 for qf in as_completed(qfuts, timeout=180):
                     try:
                         got = qf.result()
@@ -6119,8 +6195,18 @@ def _sv_gather(search_terms: str, active: str, market: str = DEFAULT_MARKET,
                 return scrape_instagram(" ".join(tags), api_token=apify, n=20, tags=tags)
             return _across(lambda q, n: scrape_instagram(q, api_token=apify, n=n), 20)
         jobs["instagram"] = _ig_job
-        jobs["twitter"] = lambda: _across(
-            lambda q, n: scrape_twitter(q, api_token=apify, n=n), 20)
+        # X GETS SHORT PHRASES WITH MUST MENTION (30 Nov) — see _sv_x_queries.
+        # One fast call inside this lane, then the same four searches' budget.
+        def _x_job():
+            qs = []
+            if _fitems:
+                qs = _sv_x_queries(brand, search_terms, product, focus, _fitems,
+                                   list(dict.fromkeys([*(_xq or []), *_sq])), market)
+            if qs:
+                _x_pick["queries"] = qs
+                return _across(lambda q, n: scrape_twitter(q, api_token=apify, n=n), 20, qs)
+            return _across(lambda q, n: scrape_twitter(q, api_token=apify, n=n), 20)
+        jobs["twitter"] = _x_job
         # PINS, SCRAPED — only when a person switched it on (PINTEREST_SCRAPE),
         # and never for a brief about Pinterest: its terms forbid scraping, and
         # that brief has Pinterest's own Trends API instead (pinterest.py).
@@ -6214,6 +6300,8 @@ def _sv_gather(search_terms: str, active: str, market: str = DEFAULT_MARKET,
                             if (s.raw_meta or {}).get("x_keys")), None)
                 if _xk:
                     tally["twitter fields"] = ", ".join(str(k) for k in _xk)
+                if _x_pick.get("queries"):
+                    tally["twitter searches"] = " · ".join(_x_pick["queries"])
             if progress:
                 progress(name, len(sigs))
     except _FTimeout:
@@ -8660,6 +8748,8 @@ def _sv_diagnostics(res: dict):
                     # thing to look at when it comes back thin.
                     if k == "instagram" and _t.get("instagram tags"):
                         _rows.append(f"{'  tags':14} {_t['instagram tags']}  (picked by the fast model)")
+                    if k == "twitter" and _t.get("twitter searches"):
+                        _rows.append(f"{'  searches':14} {_t['twitter searches']}  (picked by the fast model)")
                     if k == "twitter" and _t.get("twitter fields"):
                         _rows.append(f"{'  fields':14} {_t['twitter fields']}")
                 # What the window took out, after the sources answered.
