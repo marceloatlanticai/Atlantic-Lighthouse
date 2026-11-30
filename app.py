@@ -5698,6 +5698,78 @@ def _sv_asked_before(active: str, limit: int = 3) -> list:
     return out
 
 
+# ── INSTAGRAM HASHTAGS, ASKED FOR (30 Nov) ─────────────────────────────────────
+# Instagram has no text search, only tags, and the tags used to be glued from
+# the words of each search: a Pinterest brief asked for #socialmedia, #media and
+# #pinterestmedia; a HoneyBook brief for #aiassistant. Social-media marketing and
+# AI promotion came back, Must mention threw it out (rightly), and Instagram
+# vanished from Consumer Insight in every brief with Must mention. The fast
+# model knows which tags people really post under — one short call, about a
+# second, a fraction of a cent. No answer, or a bad one: the old guess runs.
+_SV_IG_NEVER = frozenset("""socialmedia social media marketing digitalmarketing socialmediamarketing
+business smallbusiness entrepreneur ai artificialintelligence tech technology software
+instagram instagood insta instadaily ig tiktok tiktoker pinterest facebook meta youtube
+twitter snapchat threads reels reel explore explorepage fyp foryou foryoupage viral trending
+love photooftheday picoftheday follow followme like likeforlikes likeforlike follow4follow
+sports sport news brand brands product""".split())
+# Never inside a tag either: #pinterestmedia, #tiktokmademebuyit are about the platform.
+_SV_IG_PLATFORMS = ("instagram", "tiktok", "pinterest", "facebook", "youtube", "snapchat",
+                    "twitter")
+
+
+def _sv_ig_tags(brand: str, topic: str, product: str = "", focus: str = "",
+                queries: Optional[list] = None, market: str = "") -> list:
+    """Up to four Instagram hashtags people really use about this brief, or []
+    (then the scraper falls back to guessing from the search words). Runs in a
+    worker thread: never raises, never touches Streamlit."""
+    key = os.environ.get("ANTHROPIC_API_KEY", "")
+    if not key:
+        return []
+    subject = (focus or "").strip() or (topic or "").strip() or (product or "").strip()
+    if not subject:
+        return []
+    where = market if market and market != "Worldwide" else "the world"
+    prompt = (
+        "Instagram hashtags for a brand-strategy scan of what people post.\n"
+        f"Brand being studied (never use it): {brand or '—'}\n"
+        f"Topic: {topic or '—'} · Product: {product or '—'} · Market: {where}\n"
+        f"Must mention: {focus or '—'}\n"
+        f"The brief's own searches: {'; '.join((queries or [])[:3]) or '—'}\n\n"
+        f"Give the 4 hashtags real people in {where} use most when they post about "
+        f"{subject} — tags with many public posts, in the language people there post in.\n"
+        "Never: brand or company names, platform names (Instagram, TikTok, Pinterest, X, "
+        "Facebook, YouTube), marketing words (#socialmedia, #marketing, #business, #ai), "
+        "or one-word generics (#sports, #media, #love, #fyp).\n"
+        'JSON only: {"tags": ["sparklingwater", "mocktails", "sobercurious", "hydrationgoals"]}\n'
+        'lowercase, no "#", no spaces.')
+    try:
+        import anthropic
+        try:
+            client = anthropic.Anthropic(api_key=key, timeout=12.0, max_retries=1)
+        except TypeError:
+            client = anthropic.Anthropic(api_key=key)
+        r = client.messages.create(model=CLAUDE_MODEL_FAST, max_tokens=150,
+                                   messages=[{"role": "user", "content": prompt}])
+        raw = (_extract_json(_msg_text(r)) or {}).get("tags") or []
+    except Exception as exc:
+        print(f"[instagram] tag pick failed: {type(exc).__name__}: {str(exc)[:120]}")
+        return []
+    # The brand and the platforms out, whatever the model says: a tag that
+    # carries them returns marketing about them, not people. The generic words
+    # only as a whole tag — #sports is noise, #womenssports is the point.
+    own = {w for w in re.findall(r"[a-z0-9]+", (brand or "").lower()) if len(w) >= 4}
+    out = []
+    for t in raw if isinstance(raw, list) else []:
+        t = re.sub(r"[^\w]", "", str(t).lower().lstrip("#"))
+        if not (3 <= len(t) <= 40) or t in _SV_IG_NEVER:
+            continue
+        if any(p in t for p in _SV_IG_PLATFORMS) or any(b in t for b in own):
+            continue
+        if t not in out:
+            out.append(t)
+    return out[:4] if len(out) >= 2 else []
+
+
 def _sv_social_queries(product: str, brand: str, competitors: str,
                        search_terms: str) -> list:
     """What to actually ASK TikTok, Instagram and X.
@@ -5806,6 +5878,9 @@ def _sv_gather(search_terms: str, active: str, market: str = DEFAULT_MARKET,
     # longer does is fail SILENTLY: a brief missing half its inputs used to look
     # exactly like a brief with little to say.
     tally: dict = {}
+    # The Instagram lane writes the tags it asked for here (a worker must not
+    # touch `tally` while this thread reads it); copied over once it lands.
+    _ig_pick: dict = {}
 
     # A search phrase is usually three or four words — "Sports Lager Beer". Given
     # to an API whole it can be too narrow (Reddit and GDELT read it as AND, and
@@ -6009,8 +6084,20 @@ def _sv_gather(search_terms: str, active: str, market: str = DEFAULT_MARKET,
         # budget is split across three plausible tags (~5 posts each), and the
         # deck wants six cards per network — five could never fill one. At
         # roughly US$2.30 per 1000 results this is about US$0.035 a scan.
-        jobs["instagram"] = lambda: _across(
-            lambda q, n: scrape_instagram(q, api_token=apify, n=n), 20)
+        # THE TAGS ARE ASKED FOR NOW (30 Nov) — see _sv_ig_tags. One fast call
+        # inside this lane (the other sources do not wait on it), then ONE Apify
+        # run over the four tags: the same ~20 billed posts as before. With no
+        # answer, or an ingestion.py without `tags`, the old four searches run.
+        def _ig_job():
+            tags = []
+            if _lv_accepts(scrape_instagram, "tags"):
+                tags = _sv_ig_tags(brand, search_terms, product, focus,
+                                   list(dict.fromkeys([*(_xq or []), *_sq])), market)
+            if tags:
+                _ig_pick["tags"] = tags
+                return scrape_instagram(" ".join(tags), api_token=apify, n=20, tags=tags)
+            return _across(lambda q, n: scrape_instagram(q, api_token=apify, n=n), 20)
+        jobs["instagram"] = _ig_job
         jobs["twitter"] = lambda: _across(
             lambda q, n: scrape_twitter(q, api_token=apify, n=n), 20)
         # PINS, SCRAPED — only when a person switched it on (PINTEREST_SCRAPE),
@@ -6097,6 +6184,8 @@ def _sv_gather(search_terms: str, active: str, market: str = DEFAULT_MARKET,
                                       "saves", "board", "domain", "link")
                                      if k in _rm}})
             tally[name] = len(sigs)
+            if name == "instagram" and _ig_pick.get("tags"):
+                tally["instagram tags"] = " ".join("#" + t for t in _ig_pick["tags"])
             if progress:
                 progress(name, len(sigs))
     except _FTimeout:
@@ -8530,6 +8619,10 @@ def _sv_diagnostics(res: dict):
                     else:
                         mark = "  ←"
                     _rows.append(f"{k:14} {v}{mark}")
+                    # Which tags Instagram was asked for (30 Nov) — the first
+                    # thing to look at when it comes back thin.
+                    if k == "instagram" and _t.get("instagram tags"):
+                        _rows.append(f"{'  tags':14} {_t['instagram tags']}  (picked by the fast model)")
                 # What the window took out, after the sources answered.
                 if _t.get("older than the window"):
                     _rows.append(f"{'window':14} -{_t['older than the window']} older than "
@@ -8958,6 +9051,36 @@ details .src a{color:__BLUE__;text-decoration:none;}
 .qmore .v b{color:__INK__;font-size:9.5px;letter-spacing:.1em;text-transform:uppercase;
   margin-right:9px;}
 .qmore .v a{color:__BLUE__;text-decoration:none;}
+/* 02 — AS POSTED: three posts as the networks show them (their own embeds),
+   each in a square black-ruled frame, the network named in tracked caps */
+.asposted{margin-top:34px;border-top:1.5px solid __INK__;padding-top:18px;}
+.aptitle{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin-bottom:18px;}
+.aplbl{font-size:10px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:__BLUE__;}
+.apsub{font-size:12.5px;color:__BODY__;}
+.aprow{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:start;}
+.apcard{border:1.5px solid __INK__;background:#ffffff;display:flex;flex-direction:column;min-width:0;}
+.aphead{display:flex;justify-content:space-between;align-items:center;gap:10px;
+        padding:10px 12px;border-bottom:1.5px solid __INK__;}
+.apnet{font-size:10px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;
+       color:__INK__;display:inline-flex;align-items:center;gap:8px;white-space:nowrap;}
+.apnet svg{height:14px;width:auto;display:block;}
+.aphandle{font-size:12px;color:__BODY__;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+/* The embeds ask for 326px (Instagram) and 325px (TikTok); three columns of
+   the brief give about 320. No side padding, and their minimum lifted, so
+   they fit the column instead of being clipped at the right edge. */
+.apembed{padding:6px 0;display:flex;flex-direction:column;align-items:center;min-height:90px;overflow:hidden;}
+.apembed blockquote{margin:0 !important;width:100%;min-width:0 !important;}
+.apembed iframe{max-width:100% !important;min-width:0 !important;}
+.apfb,.apyt+.apfbtext{padding:0 10px;box-sizing:border-box;}
+.apyt{position:relative;width:100%;aspect-ratio:16/9;}
+.apyt iframe{position:absolute;inset:0;width:100%;height:100%;border:0;}
+.apimg{width:100%;height:auto;display:block;margin-bottom:6px;}
+.apfb{width:100%;}
+.apfbtext{font-size:13px;line-height:1.55;color:__BODY__;margin:6px 0 8px;width:100%;}
+.apembed a{color:__BLUE__;text-decoration:none;font-size:11.5px;font-weight:600;}
+.apeng{font-size:11.5px;font-weight:600;color:__BLUE__;padding:0 12px 12px;}
+@media (max-width:1100px){.aprow{grid-template-columns:repeat(2,minmax(0,1fr));}}
+@media (max-width:700px){.aprow{grid-template-columns:1fr;}}
 .qeng a{color:#ffffff;text-decoration:none;}
 /* competitor + language tables */
 .tbl{}
@@ -9856,6 +9979,16 @@ def _sv_sections(res: dict, sigs: list, category: str, which: tuple, mode: str =
                          f'({len(rest)})</summary>{rows}</details>')
                 h += 90
             H.append('<div class="qempty">Nothing from this network in this scan.</div>')
+        # AS POSTED — the strongest post of each network, as the network shows
+        # it (see _sv_showcase_html). From the decks above, so nothing new is
+        # collected or paid for.
+        try:
+            _picks = _sv_showcase_picks(pools, PER_NET)
+            if _picks:
+                H.append(_sv_showcase_html(_picks, mode))
+                h += 900 if mode == "screen" else 420
+        except Exception as _apexc:      # a showcase must never cost the brief
+            print(f"[as posted] skipped: {type(_apexc).__name__}: {_apexc}")
         H.append('</section>'); h += 1040
 
     # ── 09 · The Tideline ────────────────────────────────────────────────────
@@ -10326,6 +10459,139 @@ def _sv_sections(res: dict, sigs: list, category: str, which: tuple, mode: str =
             f'<style>{_sv_css(mode)}</style></head><body><div id="lh-root">'
             + "".join(H) + '</div>' + fit + '</body></html>')
     return html, h
+
+
+# ── AS POSTED (30 Nov) ─────────────────────────────────────────────────────────
+# Under Consumer Insight: the strongest post of Instagram, X and TikTok, shown
+# the way the network itself shows it — picture or video, caption, author —
+# through each network's OFFICIAL embed. Not our own copy of the picture:
+# Instagram's and TikTok's image links are signed and die within hours, so a
+# brief reopened next week would show grey boxes. The embed is fetched live
+# from the network every time, credits the author, and is what the networks
+# offer for exactly this. A network with nothing to show hands its slot to
+# YouTube, then Reddit. On paper (the PDF) a script cannot run, so each post is
+# a plain card: its words, who said it and the link.
+_SV_SHOW_NETS = ("instagram", "twitter", "tiktok")
+_SV_SHOW_FILL = ("youtube", "reddit")
+_SV_SHOW_SCRIPTS = {"instagram": "https://www.instagram.com/embed.js",
+                    "twitter": "https://platform.twitter.com/widgets.js",
+                    "tiktok": "https://www.tiktok.com/embed.js",
+                    "reddit": "https://embed.reddit.com/widgets.js"}
+
+
+def _sv_embed_target(net: str, url: str, handle: str = "") -> dict:
+    """What the network's embed needs for this post, or {} when it has no
+    embeddable address (a TikTok photo post, a malformed link)."""
+    u = (url or "").strip()
+    if net == "instagram":
+        m = re.search(r"instagram\.com/(p|reel|tv)/([A-Za-z0-9_-]{5,})", u)
+        return {"kind": "instagram",
+                "url": f"https://www.instagram.com/{m.group(1)}/{m.group(2)}/"} if m else {}
+    if net == "twitter":
+        m = re.search(r"(?:twitter|x)\.com/(?:[^/?#]+/)*status(?:es)?/(\d{5,})", u)
+        if not m:
+            return {}
+        h = re.sub(r"[^A-Za-z0-9_]", "", (handle or "").lstrip("@")) or "i"
+        return {"kind": "twitter", "url": f"https://twitter.com/{h}/status/{m.group(1)}"}
+    if net == "tiktok":
+        m = re.search(r"tiktok\.com/@([^/?#]+)/video/(\d{8,})", u)
+        return {"kind": "tiktok", "id": m.group(2),
+                "url": f"https://www.tiktok.com/@{m.group(1)}/video/{m.group(2)}"} if m else {}
+    if net == "youtube":
+        m = re.search(r"(?:[?&]v=|youtu\.be/|/shorts/|/embed/)([A-Za-z0-9_-]{11})", u)
+        return {"kind": "youtube", "id": m.group(1),
+                "url": f"https://www.youtube.com/watch?v={m.group(1)}"} if m else {}
+    if net == "reddit":
+        m = re.search(r"reddit\.com/r/[A-Za-z0-9_]+/comments/[a-z0-9]+(?:/[^/?#\s]*)?", u)
+        return {"kind": "reddit", "url": "https://www." + m.group(0).rstrip("/") + "/"} if m else {}
+    return {}
+
+
+def _sv_showcase_picks(pools: dict, per_net: int = 6) -> list:
+    """Up to three posts: the first embeddable card of Instagram, X and TikTok —
+    the decks are already curated, gated and sorted by engagement, so the first
+    is the strongest — and, for a network with none, YouTube's then Reddit's."""
+    def first(k):
+        for c in (pools.get(k) or [])[:per_net]:
+            s = c.get("sig") or {}
+            t = _sv_embed_target(k, s.get("url", ""), c.get("handle", ""))
+            if t:
+                return dict(c, net_key=k, target=t)
+        return None
+
+    picks = [p for p in (first(k) for k in _SV_SHOW_NETS) if p]
+    for k in _SV_SHOW_FILL:
+        if len(picks) >= 3:
+            break
+        p = first(k)
+        if p:
+            picks.append(p)
+    return picks[:3]
+
+
+def _sv_showcase_html(picks: list, mode: str) -> str:
+    """The As posted block: official embeds on screen, plain cards on paper."""
+    e = html_mod.escape
+    screen = mode == "screen"
+    cards, need = [], []
+    for p in picks:
+        t, s = p["target"], p.get("sig") or {}
+        net = p.get("net") or p["net_key"].title()
+        body = (p.get("body") or _sv_dehash(_sv_body(s)) or _sv_body(s) or "").strip()
+        txt = body[:280] + ("…" if len(body) > 280 else "")
+        link = t.get("url") or s.get("url", "")
+        go = (f'<a href="{e(link)}" target="_blank" rel="noopener">open on {e(net)} ↗</a>'
+              if link else "")
+        plain = f'<div class="apfb"><div class="apfbtext">{e(txt)}</div>{go}</div>'
+        if not screen:
+            embed = plain
+            if t["kind"] == "youtube":
+                # YouTube's stills are permanent, unlike Instagram's and TikTok's.
+                embed = (f'<img class="apimg" alt="" src="https://i.ytimg.com/vi/{e(t["id"])}/hqdefault.jpg">'
+                         + plain)
+        elif t["kind"] == "instagram":
+            embed = (f'<blockquote class="instagram-media" data-instgrm-permalink="{e(t["url"])}" '
+                     f'data-instgrm-version="14" data-instgrm-captioned style="background:#fff;'
+                     f'border:0;margin:0;padding:0;max-width:540px;min-width:260px;width:100%">'
+                     f'{plain}</blockquote>')
+        elif t["kind"] == "twitter":
+            # The status link must be inside the quote: it is how the script
+            # finds the post, and the reader's way there if the script fails.
+            embed = (f'<blockquote class="twitter-tweet" data-dnt="true" data-conversation="none">'
+                     f'<p>{e(txt)}</p><a href="{e(t["url"])}">open on X ↗</a></blockquote>')
+        elif t["kind"] == "tiktok":
+            embed = (f'<blockquote class="tiktok-embed" cite="{e(t["url"])}" data-video-id="{e(t["id"])}" '
+                     f'style="max-width:605px;min-width:300px;margin:0"><section>{plain}</section>'
+                     f'</blockquote>')
+        elif t["kind"] == "youtube":
+            embed = (f'<div class="apyt"><iframe src="https://www.youtube-nocookie.com/embed/{e(t["id"])}" '
+                     f'title="{e(net)}" loading="lazy" allow="encrypted-media; picture-in-picture" '
+                     f'allowfullscreen></iframe></div><div class="apfbtext">{e(txt)}</div>')
+        else:   # reddit
+            embed = (f'<blockquote class="reddit-embed-bq" data-embed-height="520">'
+                     f'<a href="{e(t["url"])}">{e(txt[:160])}</a></blockquote>')
+        if screen and t["kind"] in _SV_SHOW_SCRIPTS and t["kind"] not in need:
+            need.append(t["kind"])
+        eng = p.get("eng") or ""
+        cards.append(
+            f'<div class="apcard" data-net="{e(p["net_key"])}"><div class="aphead">'
+            f'<span class="apnet">{e(net)}{_sv_logo(net, on_blue=False)}</span>'
+            f'<span class="aphandle">{e(p.get("handle") or "")}</span></div>'
+            f'<div class="apembed">{embed}</div>'
+            + (f'<div class="apeng">{e(eng)}</div>' if eng else "") + '</div>')
+    scripts = ""
+    if screen and need:
+        scripts = "".join(f'<script async src="{_SV_SHOW_SCRIPTS[k]}" charset="utf-8"></script>'
+                          for k in need)
+        # The embeds grow after they load. Streamlit re-measures the frame on
+        # resize, so it is nudged for twenty seconds — no gap, nothing cut off.
+        scripts += ("<script>(function(){var n=0,t=setInterval(function(){try{"
+                    "window.dispatchEvent(new Event('resize'))}catch(x){}"
+                    "if(++n>26)clearInterval(t)},750)})();</script>")
+    return ('<div class="asposted"><div class="aptitle"><span class="aplbl">As posted</span>'
+            '<span class="apsub">The strongest post from each network, as it appears there'
+            '</span></div>'
+            f'<div class="aprow">{"".join(cards)}</div>{scripts}</div>')
 
 
 def _sv_embed(html: str, est_height: int) -> None:

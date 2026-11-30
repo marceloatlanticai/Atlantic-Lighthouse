@@ -1240,10 +1240,14 @@ def scrape_instagram(
     n: int = 20,
     client_tag: Optional[str] = None,
     callback: Optional[Callable] = None,
+    tags: Optional[list] = None,
 ) -> list[Signal]:
     """
     Search Instagram hashtags/posts related to the topic via Apify.
     Tries apify/instagram-hashtag-scraper with individual words AND full topic.
+    `tags` (30 Nov): hashtags chosen upstream (the app asks the fast model for
+    the tags people really post under) — used as given, instead of guessing
+    them from the words of `topic`.
     Requires: APIFY_API_TOKEN secret.
     """
     if not api_token:
@@ -1322,7 +1326,11 @@ def scrape_instagram(
         # Adjacent pairs, last pair first, is the fix: #sparklingwater before
         # #mineralsparkling. Compounds also beat single words, because a
         # two-word tag is unambiguous where "sparkling" and "mineral" are not.
-        words = [w for w in re.findall(r"[a-z0-9]+", topic.lower()) if len(w) >= 3]
+        # The apostrophe goes before the split (30 Nov): "women's sports" read as
+        # women · s · sports and asked for #womensports, while the tag people use
+        # is #womenssports.
+        words = [w for w in re.findall(r"[a-z0-9]+", topic.lower().replace("’", "'").replace("'", ""))
+                 if len(w) >= 3]
         # Only the two ENDS, never the middle. The search is category + product
         # glued together, and a pair straddling that seam is nonsense:
         # "Soft drinks Zero sugar cola" produced #drinkszero, which describes
@@ -1338,9 +1346,14 @@ def scrape_instagram(
         if words and words[-1] in singles:
             singles.remove(words[-1])
             singles.insert(0, words[-1])
-        tags = list(dict.fromkeys(pairs + singles))[:3]
-        if not tags and words:
-            tags = [words[0]]
+        guessed = list(dict.fromkeys(pairs + singles))[:3]
+        if not guessed and words:
+            guessed = [words[0]]
+        # Tags handed in win. Letters, digits and underscores only (any
+        # alphabet: #futebolfeminino), no "#", at most four.
+        given = [re.sub(r"[^\w]", "", str(t).lower().lstrip("#")) for t in (tags or [])]
+        given = list(dict.fromkeys(t for t in given if 3 <= len(t) <= 40))[:4]
+        tags = given or guessed
 
         # COST CONTROL: the actor bills per result and resultsLimit applies PER
         # URL, so the budget is split across the tags rather than multiplied by
