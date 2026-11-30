@@ -5434,15 +5434,47 @@ def _sv_gather_pinterest(brand: str, category: str, product: str, market: str,
 _SV_VOICE_NETS = ("twitter", "tiktok", "instagram", "youtube", "reddit", "hacker_news", "pinterest")
 _SV_VOICE_MAX = 180          # posts read per scan — more than any deck could use
 
+# ── POLITICS IS NOT THE SUBJECT — unless the brief says it is ────────────────
+# The WNBA brief for Pinterest (30 Nov) carried "Trump mocks anti-trans WNBA
+# player…" (r/politics, 1.3k upvotes) among its six cards: it names the league
+# and it has the engagement, and it says nothing about how fans plan a game
+# day. A brief ABOUT politics — activism, a boycott, a law — keeps such posts.
+_SV_POLITICS_SUBS = frozenset("""politics politicaldiscussion moderatepolitics neutralpolitics askpolitics
+uspolitics ukpolitics canadapolitics australianpolitics politicalhumor conservative conservatives
+liberal democrats republican republicans progressive libertarian socialism political_revolution
+esist trump donaldtrump joebiden kamalaharris""".split())
+_SV_POLITICS_BRIEF = re.compile(
+    r"\b(politic\w*|activis\w*|boycott\w*|election\w*|voters?|voting|government\w*|polic(?:y|ies)|"
+    r"legislat\w*|laws?|congress\w*|senat\w*|presiden\w*|tariffs?|protest\w*|dei|woke|"
+    r"culture[- ]wars?|human rights|civil rights|trump|biden|harris)\b", re.I)
+
+
+def _sv_politics_brief(*texts) -> bool:
+    """Is the brief itself about politics? Then political posts ARE its subject."""
+    return bool(_SV_POLITICS_BRIEF.search(" ".join(str(t or "") for t in texts)))
+
+
+def _sv_politics_sub(sg: dict) -> bool:
+    """A Reddit post from a politics subreddit."""
+    if str((sg or {}).get("source") or "").lower() != "reddit":
+        return False
+    sub = str(((sg or {}).get("meta") or {}).get("subreddit") or "").strip().lower()
+    return re.sub(r"^/?r/", "", sub) in _SV_POLITICS_SUBS
+
 
 def _sv_voice_on() -> bool:
     return str(os.environ.get("LH_VOICE_CHECK", "on")).strip().lower() not in ("off", "0", "false", "no")
 
 
-def _sv_voice_prompt(rows: list, brand: str, category: str, product: str = "") -> str:
+def _sv_voice_prompt(rows: list, brand: str, category: str, product: str = "",
+                     politics_ok: bool = False) -> str:
     topic = (product or category or "the category").strip()
     subj = f"{brand} ({category})" if brand and category else (brand or category or topic)
     listing = "\n".join(f"[{i}] {net}: {txt}" for i, net, txt in rows)
+    politics = ("" if politics_ok else
+                f"- POLITICS RATHER THAN {topic}: a post whose real subject is a politician, a party, an election, "
+                f"a law or a culture-war fight, even when it names {topic} or someone in it "
+                f"(\"the president mocks a player\", \"a senator slams the league\");\n")
     return f"""SCREENING POSTS for the section of a brand-strategy brief called "What people are actually saying", about {subj}.
 
 {topic} here means what {brand or "the brand"} sells, and the brands that compete with it.
@@ -5452,7 +5484,7 @@ List the posts that do NOT belong:
 - a passing mention: {topic} named in a story about something else (an accident or a spill, a party where it was not served, a song lyric);
 - an AI image caption or a mood-board line;
 - spam or a giveaway;
-- COPY RATHER THAN A VOICE, even when it is all about {topic}: a product page or retailer listing ("12 fl oz cans", "infused with bright lemon and lime flavors for a crisp finish"), a brand's own ad line ("crafted to elevate every conversation"), a "link in bio" promotion, a press release.
+{politics}- COPY RATHER THAN A VOICE, even when it is all about {topic}: a product page or retailer listing ("12 fl oz cans", "infused with bright lemon and lime flavors for a crisp finish"), a brand's own ad line ("crafted to elevate every conversation"), a "link in bio" promotion, a press release.
 Keep everything else. When in doubt, keep it.
 
 POSTS:
@@ -5502,19 +5534,27 @@ def _sv_voice_read(raw: str, ids: set) -> tuple:
     return out, ("salvaged" if out else "none")
 
 
-def _sv_voice_check(signals: list, brand: str, category: str, product: str = "") -> dict:
+def _sv_voice_check(signals: list, brand: str, category: str, product: str = "",
+                    about: str = "") -> dict:
     """Which social posts are not about the subject. Thread-safe (no st.*);
     never raises. {"checked", "drop": {index: why}, "secs", "model", "error",
-    "skipped"} — indexes point into `signals`, the list the brief is built on."""
+    "skipped", "politics"} — indexes point into `signals`, the list the brief
+    is built on. `about` is the Must mention and the question: when they (or
+    the brand and category) are about politics, political posts stay."""
     if not _sv_voice_on():
         return {"skipped": "switched off by LH_VOICE_CHECK=off", "drop": {}}
     key = os.environ.get("ANTHROPIC_API_KEY", "")
     if not key:
         return {"error": "no ANTHROPIC_API_KEY", "drop": {}}
-    rows = []
+    politics_ok = _sv_politics_brief(brand, category, product, about)
+    rows, pre = [], {}
     for i, sg in enumerate(signals or []):
         net = str((sg or {}).get("source") or "").lower()
         if net not in _SV_VOICE_NETS:
+            continue
+        # A politics subreddit needs no reading: it is politics by address.
+        if not politics_ok and _sv_politics_sub(sg):
+            pre[str(i)] = "a politics subreddit"
             continue
         txt = _sv_dehash(_sv_body(sg)) or str(sg.get("title") or "")
         txt = re.sub(r"\s+", " ", txt).strip()
@@ -5522,8 +5562,12 @@ def _sv_voice_check(signals: list, brand: str, category: str, product: str = "")
             rows.append((i, net, txt[:280]))
         if len(rows) >= _SV_VOICE_MAX:
             break
+
+    def _politics(d: dict) -> int:
+        return sum(1 for v in d.values() if "politic" in str(v).lower())
+
     if not rows:
-        return {"checked": 0, "drop": {}}
+        return {"checked": len(pre), "drop": dict(pre), "politics": len(pre)}
     import time as _t
     t0 = _t.time()
     try:
@@ -5532,21 +5576,25 @@ def _sv_voice_check(signals: list, brand: str, category: str, product: str = "")
         r = cl.messages.create(
             model=CLAUDE_MODEL_FAST, max_tokens=4000,
             system="You screen social posts for relevance and answer only with the JSON asked for.",
-            messages=[{"role": "user", "content": _sv_voice_prompt(rows, brand, category, product)}])
+            messages=[{"role": "user", "content": _sv_voice_prompt(rows, brand, category, product,
+                                                                   politics_ok=politics_ok)}])
         drop, how = _sv_voice_read(_msg_text(r), {i for i, _n, _x in rows})
     except Exception as exc:
-        return {"checked": len(rows), "drop": {}, "error": f"{type(exc).__name__}: {str(exc)[:120]}",
-                "secs": round(_t.time() - t0, 1)}
+        # The model's answer is lost; the subreddits were read by address.
+        return {"checked": len(rows) + len(pre), "drop": dict(pre), "politics": len(pre),
+                "error": f"{type(exc).__name__}: {str(exc)[:120]}", "secs": round(_t.time() - t0, 1)}
     # ONLY A MISREADING IS OVERRULED. This used to throw the whole answer away
     # past 60% — and a search on a broad word is exactly where most posts are
     # noise: "cocktail mixers" brought Molotov cocktails, prawn-cocktail crisps
     # and energy drinks (Zing Zang, 6 Nov), the check named them, and the guard
     # put every one of them back. Everything but a handful is a misreading.
     if len(rows) >= 10 and len(drop) >= len(rows) * 0.95:
-        return {"checked": len(rows), "drop": {}, "secs": round(_t.time() - t0, 1),
+        return {"checked": len(rows) + len(pre), "drop": dict(pre), "politics": len(pre),
+                "secs": round(_t.time() - t0, 1),
                 "error": f"ignored: it would have dropped {len(drop)} of {len(rows)}"}
-    return {"checked": len(rows), "drop": drop, "secs": round(_t.time() - t0, 1),
-            "model": CLAUDE_MODEL_FAST, "read": how}
+    drop = {**pre, **drop}
+    return {"checked": len(rows) + len(pre), "drop": drop, "politics": _politics(drop),
+            "secs": round(_t.time() - t0, 1), "model": CLAUDE_MODEL_FAST, "read": how}
 
 
 def _sv_gather_numbers(brand: str, category: str, product: str, market: str,
@@ -8818,10 +8866,14 @@ def _sv_diagnostics(res: dict):
                     if _vc.get("skipped"):
                         _vv = f"skipped ({_vc['skipped']})"
                     elif _vc.get("error"):
-                        _vv = f"{_vc.get('checked', 0)} read · nothing dropped ({_vc['error']})"
+                        _dd = _vc.get("drop") or {}
+                        _vv = (f"{_vc.get('checked', 0)} read · "
+                               + (f"only the {len(_dd)} from politics subreddits dropped" if _dd else "nothing dropped")
+                               + f" ({_vc['error']})")
                     else:
                         _dd = _vc.get("drop") or {}
                         _vv = (f"{_vc.get('checked', 0)} read · {len(_dd)} not about the subject"
+                               + (f" ({_vc['politics']} of them politics)" if _vc.get("politics") else "")
                                + (f" · {_vc['secs']}s" if _vc.get("secs") is not None else "")
                                + (" · answer cut off, pairs salvaged" if _vc.get("read") == "salvaged" else ""))
                     _rows.append(f"{'voice check':14} {_vv}")
@@ -11919,14 +11971,19 @@ button[kind="primary"], [data-testid="stBaseButton-primary"],
    curation panel and the board sat flush against the window while everything
    above and below them held the 1120px measure. Same rule, same measure — they
    are ordinary light-page sections like the Archive, not full-bleed bands. */
-.st-key-svtop, .st-key-svbot, .st-key-svcur, .st-key-svboard, .st-key-svedit, .lh-footer {{
+.st-key-svtop, .st-key-svbot, .st-key-svcur, .st-key-svboard, .st-key-svedit, .st-key-svnext, .lh-footer {{
   padding-left:max(60px, calc((100% - 1120px) / 2)) !important;
   padding-right:max(60px, calc((100% - 1120px) / 2)) !important;
 }}
 @media (max-width: 820px) {{
-  .st-key-svtop, .st-key-svbot, .st-key-svcur, .st-key-svboard, .st-key-svedit, .lh-footer {{
+  .st-key-svtop, .st-key-svbot, .st-key-svcur, .st-key-svboard, .st-key-svedit, .st-key-svnext, .lh-footer {{
     padding-left:20px !important; padding-right:20px !important; }}
 }}
+/* Ask next: the columns centre the line on its button, so no nudge from the top.
+   Streamlit pulls every markdown block up by 16px at the bottom (measured: the
+   block shrank to 5px and the line sat 8px under the button's middle). */
+.st-key-svnext .sv-next {{ padding-top:0 !important; }}
+.st-key-svnext [data-testid="stMarkdownContainer"] {{ margin-bottom:0 !important; }}
 
 /* ══ Team panels: Edit the currents · Behind this brief ═══════════════════
    They were Streamlit's pale-blue rounded boxes — the app's legacy palette —
@@ -12582,7 +12639,8 @@ button[kind="primary"], [data-testid="stBaseButton-primary"],
             from concurrent.futures import ThreadPoolExecutor as _VoiceTP
             _voice_ex = _VoiceTP(max_workers=1)
             _f_voice = _voice_ex.submit(_sv_voice_check, _signals, _in_brand or _active,
-                                        _in_cat or _prof["category"], _in_prod) if _signals else None
+                                        _in_cat or _prof["category"], _in_prod,
+                                        f"{_in_focus or ''} {_in_q or ''}") if _signals else None
             if _signals:
                 try:
                     # The competitors ON SCREEN, not the sidebar client's.
@@ -12861,11 +12919,16 @@ button[kind="primary"], [data-testid="stBaseButton-primary"],
         if _lhref and isinstance(_res.get("_question"), dict):
             _qn = str(_res["_question"].get("ask_next", "") or "").strip()
         if _qn:
-            _an1, _an2 = st.columns([5, 1.25], gap="small")
-            _an1.markdown(f'<div class="sv-next"><b>Ask next</b>{e(_qn)}</div>',
-                          unsafe_allow_html=True)
-            _an2.button("Use this question", key="sv_asknext", on_click=_sv_set_q,
-                        args=(_qn,), use_container_width=True)
+            # Inside the page's 1120px column, like the form above it. It was
+            # drawn after `svtop` closed, where the brief's components run
+            # full-bleed, so the line and its button stretched from one edge of
+            # the window to the other (Marcelo's screenshot, 30 Nov).
+            with st.container(key="svnext"):
+                _an1, _an2 = st.columns([5, 1.25], gap="small", vertical_alignment="center")
+                _an1.markdown(f'<div class="sv-next"><b>Ask next</b>{e(_qn)}</div>',
+                              unsafe_allow_html=True)
+                _an2.button("Use this question", key="sv_asknext", on_click=_sv_set_q,
+                            args=(_qn,), use_container_width=True)
         _html_a, _h_a = _sv_sections(_res, _sigs, _disp_cat,
                                      ("00Q", "01", "01N", "01P", "02", "09", "02T", "02N", "03", "04", "05", "06"),
                                      "screen",
@@ -15624,7 +15687,7 @@ def _lv_dig_worker(jid: str, p: dict, outlets: list, lets: list, archive: list) 
         lens_figs = list(figs) + (_lhpin.as_figures(pin) if (_lhpin and pin) else [])
         # Posts that only name the category never become a part's evidence.
         _stage("Reading which posts are really about it…")
-        voice = _sv_voice_check(sigs, brand, cat, prod)
+        voice = _sv_voice_check(sigs, brand, cat, prod, f"{focus or ''} {q or ''}")
         _vd = (voice or {}).get("drop") or {}
         if not _lc_has("parse_parts", "split_pool"):
             raise RuntimeError("live_core.py on the server is older than app.py — upload it with app.py")

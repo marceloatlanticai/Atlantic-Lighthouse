@@ -36,8 +36,56 @@ people posts post brand brands product products category market""".split())
 # ══════════════════════════════════════════════════════════════════════════════
 # MUST MENTION
 # ══════════════════════════════════════════════════════════════════════════════
+# Words whose last "s" is not a plural ("news" is not "new").
+_NOT_PLURAL = frozenset("news series species always perhaps lens bias this thus plus".split())
+
+
 def _stem(w: str) -> str:
-    return w[:-1] if len(w) > 4 and w.endswith("s") and not w.endswith("ss") else w
+    """One form for the singular and the plural, so either finds the other.
+
+    The old rule only cut an "s" off words longer than four letters, so the
+    Set up's own suggestion for the WNBA brief (30 Nov), "game days, watch
+    parties", turned away "game day" and "watch party" — the way people
+    actually write them. Both sides of a comparison go through here, so the
+    stem only has to be the same for both forms, not a real word:
+    party/parties → parti, rookie/rookies → rooki, day/days → day,
+    dress/dresses → dress, watch/watches → watch."""
+    w = (w or "").lower()
+    if len(w) <= 3 or w in _NOT_PLURAL:
+        return w
+    if w.endswith("ies") and len(w) > 4:
+        return w[:-3] + "i"                       # parties, rookies, cities
+    if w.endswith(("sses", "xes", "ches", "shes")):
+        return w[:-2]                             # dresses, boxes, watches, dishes
+    if w.endswith("s") and not w.endswith("ss"):
+        w = w[:-1]                                # days, fans, games, emojis, menus
+    if len(w) > 3 and w.endswith("ie"):
+        return w[:-1]                             # rookie, movie, selfie (not tie)
+    if len(w) > 3 and w.endswith("y") and w[-2] not in "aeiou":
+        return w[:-1] + "i"                       # party, city (not day, play, jersey)
+    return w
+
+
+def _forms(w: str) -> set:
+    """The word as written, its singular and its plural — to find it inside a
+    hashtag, where no stem can be cut: #watchparty carries 'watch parties'."""
+    w = (w or "").lower()
+    out = {w}
+    if w in _NOT_PLURAL:
+        return out
+    if w.endswith("ies") and len(w) > 4:
+        out.add(w[:-3] + "y")
+    elif w.endswith(("sses", "xes", "ches", "shes")):
+        out.add(w[:-2])
+    elif w.endswith("s") and not w.endswith(("ss", "us", "is")):
+        out.add(w[:-1])
+    elif w.endswith("y") and len(w) > 3 and w[-2] not in "aeiou":
+        out.add(w[:-1] + "ies")
+    elif w.endswith(("ss", "x", "ch", "sh")):
+        out.add(w + "es")
+    else:
+        out.add(w + "s")
+    return out
 
 
 def focus_items(text: str) -> list:
@@ -59,15 +107,21 @@ def focus_text(items: list) -> str:
 
 
 def focus_hit(text: str, items: list) -> bool:
-    """Does the text carry the focus? Plural-insensitive; a long word also
-    counts inside a hashtag (#basketballshoes carries 'basketball')."""
+    """Does the text carry the focus? Singular or plural either way; a long
+    word also counts inside a hashtag (#basketballshoes carries 'basketball'),
+    and two words count glued together (#gameday carries 'game days')."""
     if not items:
         return True
     low = (text or "").lower()
     have = {_stem(w) for w in _W.findall(low)}
     for words in items:
-        if all(_stem(w) in have or (len(w) >= 5 and w in low) for w in words):
+        if all(_stem(w) in have or any(len(f) >= 5 and f in low for f in _forms(w))
+               for w in words):
             return True
+        if len(words) > 1:
+            head = "".join(words[:-1])
+            if any(len(head + f) >= 6 and head + f in low for f in _forms(words[-1])):
+                return True
     return False
 
 
@@ -94,12 +148,12 @@ Answer ONLY with JSON:
 {{"brand": "", "category": "", "product": "", "market": "", "window_months": null, "competitors": "", "focus": "", "question": ""}}
 
 brand: the brand the brief is for, as written ("Puma"). When the request asks how people use, see or talk about a company, platform or app, that company is the brand ("How do WNBA fans use Pinterest…" → "Pinterest"), never part of the product. Empty if the request names none.
-category: the category it competes in, 1 to 3 words ("Basketball footwear").
+category: the category it competes in, 1 to 3 words ("Basketball footwear"). When the brand is a platform, app or media company and the request is about a subject on it ("How do WNBA fans use Pinterest…"), the category and the product name THAT SUBJECT ("Womens Sports", "WNBA"), never the platform itself ("Social media", "Social platform").
 product: the specific product, 1 to 3 words ("Basketball shoes").
 market: exactly one of {mk}, or "" if the request does not say.
 window_months: one of {wn} when the request gives a period ("last 6 months" is 6, "this year" is 12, "the past two years" is 24), otherwise null.
 competitors: the competitors the request names, comma-separated. If it names none, the 3 or 4 obvious ones for this category in this market.
-focus: the words every post must mention to be about this — usually the sport, occasion or audience that the product word alone does not carry ("basketball" when the product is sneakers). Comma-separated alternatives. Empty when the product already says it.
+focus: the words every post must mention to be about this — usually the sport, league, occasion or audience that the product word alone does not carry ("basketball" when the product is sneakers). Comma-separated alternatives that all name that SAME subject, because any one of them lets a post in: what the question asks about (looks, watch parties, prices, a comparison) is never an alternative — it belongs in question. Empty when the product already says it, except when the brand is a platform: then the subject is the focus too ("WNBA, women's basketball" for WNBA fans on Pinterest).
 question: the one specific question the request asks of the networks ("How are women hoopers reacting to Puma's signature line?"). Empty if the request only names the subject.
 Never invent a brand. Keep the user's own words where you can."""
 
