@@ -107,15 +107,15 @@ def _env_domains(name: str) -> list[str]:
 # the page it links to.
 # Being on the list was not enough (30 Nov): the first brief with these sites
 # allowed searched only the research houses — nothing told the model to look
-# at Pinterest's own pages. So one of the four searches now goes there alone
-# (see search_numbers), and `look_for` says what to look for.
+# at Pinterest's own pages. So a search of its own now goes there alone (see
+# search_numbers), and `look_for` says what to look for.
 OWN_SOURCES = {
     "pinterest": {"name": "Pinterest", "kind": "brand", "added": "lighthouse",
                   "domains": ("business.pinterest.com", "newsroom.pinterest.com",
                               "investor.pinterestinc.com"),
-                  "look_for": ("Pinterest Predicts (its yearly trend report), its business "
-                               "insights and audience pages, its newsroom and its investor "
-                               "reports")},
+                  "look_for": ("its trend reports — Pinterest Predicts every year and the "
+                               "seasonal ones, such as the Summer Trend Report — its newsroom, "
+                               "its business insights and its investor reports")},
 }
 
 
@@ -743,12 +743,19 @@ url: the page the figure is on, exactly as your search returned it."""
 
 def own_prompt(brand: str, src: dict, category: str, product: str, market: str, months: int,
                now: Optional[datetime] = None, focus: str = "") -> str:
-    """The one search on the brand's own sites (a brief about Pinterest)."""
+    """The search on the brand's own sites (a brief about Pinterest).
+
+    The first real run (30 Nov) asked "site:pinterest.com women's sports social
+    media statistics 2025 2026" and found nothing, while Pinterest's Summer 2026
+    Trend Report was full of search growth for female athletes. Pinterest writes
+    "searches for X up 85%" in trend reports, not "statistics" or "market size";
+    and "Social Media" — the product field of a Pinterest brief — is Pinterest
+    itself, not the topic. So the topic is the focus or the category, and the
+    prompt says how Pinterest words its own pages."""
     now = _now(now)
     name = str((src or {}).get("name") or brand or "the brand")
-    subject = " ".join(dict.fromkeys(f"{category} {product}".split())).strip() or name
-    if focus and focus.strip().lower() not in subject.lower():
-        subject += f" (specifically {focus.strip()})"
+    topic = (focus or "").strip() or " ".join(dict.fromkeys(str(category or "").split())).strip() \
+        or str(product or "").strip() or name
     where = market if market and market != "Worldwide" else "the world"
     c = cutoff(months, now)
     since = c.strftime("%d %B %Y").lstrip("0") if c else ""
@@ -758,9 +765,13 @@ def own_prompt(brand: str, src: dict, category: str, product: str, market: str, 
     look = (src or {}).get("look_for") or "its reports, its newsroom and its investor reports"
     return f"""BY THE NUMBERS, FROM {name.upper()} ITSELF — today is {now.strftime('%d %B %Y').lstrip('0')}.
 
-This brief is about {name}. Your web search reaches only {name}'s own sites. Search ONCE, for figures {name} has published about {subject} in {where}{when}. Look at {look}.
+This brief is about {name}. Your web search reaches only {name}'s own sites. Find figures {name} has published about {topic} in {where}{when}. Look at {look}.
 
-Good figures: how people search, save, plan or shop around {subject} on {name}; how fast those searches are growing; who these people are (age, gender, country); {name}'s own reach where it bears on {subject}.
+How to search — twice at most:
+- Write the query in {name}'s own words: the topic plus "trend report" or "searches". For example: "{topic} trend report", then "{topic} searches" or the people and names at the heart of {topic}.
+- No "site:" (the search is already limited to {name}'s sites), and no "statistics", "market size" or "social media" — {name}'s pages do not talk like that.
+
+Good figures: how fast searches around {topic} are growing on {name} ("searches for X up 85%"); how people save, plan or shop around it there; who they are (age, gender, country); {name}'s own reach where it bears on {topic}.
 
 Rules:
 - Every figure must come from a page your search returned. Never from memory.
@@ -835,10 +846,11 @@ def search_numbers(client, model: str, *, brand: str, category: str, product: st
     search could not run; an empty `items` with no error means it ran and found
     nothing in the window, which is an answer too.
 
-    For a brief about a brand in OWN_SOURCES (Pinterest), one of the searches
-    runs on its own, at the same time, on that brand's sites only — the others
-    stay on the research houses. Its figures go through the same checks and come
-    first. `own_wait`: how long to wait for it once the main search is done."""
+    For a brief about a brand in OWN_SOURCES (Pinterest), a second search runs
+    at the same time on that brand's sites only (two tries), while the main one
+    keeps its searches on the research houses. Its figures go through the same
+    checks and come first. `own_wait`: how long to wait for it once the main
+    search is done."""
     srcs = registry(iso, brand)
     doms = [d for s in srcs for d in s["domains"]]
     out = {"items": [], "dropped": [], "queries": [], "domains": doms, "searches": 0,
@@ -849,9 +861,10 @@ def search_numbers(client, model: str, *, brand: str, category: str, product: st
         return out
     own = own_sources(brand)
     own_doms = [d for s in own for d in s["domains"] if d in doms]   # LH_TRUSTED_OFF wins
+    # The research houses keep all their searches: the first real run took one
+    # away for Pinterest's sites (30 Nov) and the three left brought back only
+    # figures from before the window. A search costs about a cent.
     uses = int(max_uses)
-    if own_doms and uses > 1:
-        uses -= 1                      # that one goes to the brand's own sites
     prompt = numbers_prompt(brand, category, product, market, months, competitors, now, focus,
                             searches=uses)
     tool = {"type": "web_search_20250305", "name": "web_search", "max_uses": uses,
@@ -862,7 +875,8 @@ def search_numbers(client, model: str, *, brand: str, category: str, product: st
     own_job = None
     if own_doms and models:
         from concurrent.futures import ThreadPoolExecutor
-        own_tool = {"type": "web_search_20250305", "name": "web_search", "max_uses": 1,
+        # Two tries: a trend-report query, then one on the searches or the names.
+        own_tool = {"type": "web_search_20250305", "name": "web_search", "max_uses": 2,
                     "allowed_domains": own_doms}
         own_pr = own_prompt(brand, own[0], category, product, market, months, now, focus)
         _pool = ThreadPoolExecutor(max_workers=1)
