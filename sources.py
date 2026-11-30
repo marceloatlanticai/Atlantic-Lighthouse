@@ -105,10 +105,17 @@ def _env_domains(name: str) -> list[str]:
 # about Pinterest (elsewhere it is a platform marketing itself), and it goes
 # through the same checks as every figure: inside the window, found again on
 # the page it links to.
+# Being on the list was not enough (30 Nov): the first brief with these sites
+# allowed searched only the research houses — nothing told the model to look
+# at Pinterest's own pages. So one of the four searches now goes there alone
+# (see search_numbers), and `look_for` says what to look for.
 OWN_SOURCES = {
     "pinterest": {"name": "Pinterest", "kind": "brand", "added": "lighthouse",
                   "domains": ("business.pinterest.com", "newsroom.pinterest.com",
-                              "investor.pinterestinc.com")},
+                              "investor.pinterestinc.com"),
+                  "look_for": ("Pinterest Predicts (its yearly trend report), its business "
+                               "insights and audience pages, its newsroom and its investor "
+                               "reports")},
 }
 
 
@@ -687,8 +694,10 @@ def confirm_on_pages(items: list, fetch: Callable[[str], str], budget: float = 2
 # THE SEARCH
 # ══════════════════════════════════════════════════════════════════════════════
 def numbers_prompt(brand: str, category: str, product: str, market: str, months: int,
-                   competitors: str = "", now: Optional[datetime] = None, focus: str = "") -> str:
+                   competitors: str = "", now: Optional[datetime] = None, focus: str = "",
+                   searches: int = 4) -> str:
     now = _now(now)
+    how_many = "3 or 4 times" if searches >= 4 else ("once" if searches <= 1 else f"{searches} times")
     subject = " ".join(dict.fromkeys(f"{category} {product}".split())).strip() or brand
     if focus and focus.strip().lower() not in subject.lower():
         subject += f" (specifically {focus.strip()})"
@@ -710,7 +719,7 @@ Aim for a MIX, one search per angle:
 - the people: how many do, buy, believe or worry about something (surveys);
 - {who}: share, sales, reach, sentiment.
 
-Your web search only reaches research houses and official statistics offices. Search 3 or 4 times, each from a different angle.
+Your web search only reaches research houses and official statistics offices. Search {how_many}, each from a different angle.
 
 Rules:
 - Every figure must come from a page your searches returned. Never from memory.
@@ -730,6 +739,58 @@ claim: at most 20 words.
 source: the organisation that published the figure.
 date: when the page was published, YYYY-MM-DD or YYYY-MM.
 url: the page the figure is on, exactly as your search returned it."""
+
+
+def own_prompt(brand: str, src: dict, category: str, product: str, market: str, months: int,
+               now: Optional[datetime] = None, focus: str = "") -> str:
+    """The one search on the brand's own sites (a brief about Pinterest)."""
+    now = _now(now)
+    name = str((src or {}).get("name") or brand or "the brand")
+    subject = " ".join(dict.fromkeys(f"{category} {product}".split())).strip() or name
+    if focus and focus.strip().lower() not in subject.lower():
+        subject += f" (specifically {focus.strip()})"
+    where = market if market and market != "Worldwide" else "the world"
+    c = cutoff(months, now)
+    since = c.strftime("%d %B %Y").lstrip("0") if c else ""
+    when = f", published on or after {since}" if since else ""
+    rule_date = (f"- Only figures published on or after {since}. Skip older pages.\n"
+                 if since else "")
+    look = (src or {}).get("look_for") or "its reports, its newsroom and its investor reports"
+    return f"""BY THE NUMBERS, FROM {name.upper()} ITSELF — today is {now.strftime('%d %B %Y').lstrip('0')}.
+
+This brief is about {name}. Your web search reaches only {name}'s own sites. Search ONCE, for figures {name} has published about {subject} in {where}{when}. Look at {look}.
+
+Good figures: how people search, save, plan or shop around {subject} on {name}; how fast those searches are growing; who these people are (age, gender, country); {name}'s own reach where it bears on {subject}.
+
+Rules:
+- Every figure must come from a page your search returned. Never from memory.
+{rule_date}- Copy the figure exactly as the page writes it. Give changes a sign: "+27%", "-12%".
+- At most ONE figure per page. Up to 3 figures, strongest first. None is fine: say nothing rather than stretch.
+
+When you have finished searching, write each figure as two lines and nothing else:
+1. one plain sentence stating the figure, citing the page it is on, as you normally cite;
+2. the same figure as one JSON object on its own line:
+{{"figure": "+27%", "claim": "what it measures: who, where, when", "source": "{name}", "date": "2026-08-14", "url": "https://..."}}
+figure: the number only, at most 12 characters.
+claim: at most 20 words.
+date: when the page was published, YYYY-MM-DD or YYYY-MM.
+url: the page the figure is on, exactly as your search returned it."""
+
+
+def _own_search(client, models: list, prompt: str, tool: dict) -> tuple:
+    """Run the own-sites search. Returns (blocks or None, error sentence).
+    Never raises: it runs in a thread beside the main search."""
+    err = ""
+    for m in models:
+        try:
+            blocks, _ = _call(client, m, prompt, [tool], max_tokens=1500)
+            return blocks, ""
+        except Exception as exc:
+            msg = _error_text(exc)
+            err = f"{type(exc).__name__}: {str(exc)[:100]}"
+            if not ("model" in msg or "not supported" in msg or "does not support" in msg):
+                break
+    return None, err or "did not run"
 
 
 def _error_text(exc: Exception) -> str:
@@ -765,13 +826,19 @@ def _call(client, model: str, prompt: str, tools: list, max_tokens: int = 3000,
 def search_numbers(client, model: str, *, brand: str, category: str, product: str = "",
                    market: str = "", iso: str = "", months: int = DEFAULT_WINDOW,
                    competitors: str = "", fallback_model: str = "", max_uses: int = 4,
-                   now: Optional[datetime] = None, limit: int = 8, focus: str = "") -> dict:
+                   now: Optional[datetime] = None, limit: int = 8, focus: str = "",
+                   own_wait: float = 25.0) -> dict:
     """Search the trusted sources for figures. Never raises.
 
     Returns {"items", "dropped", "queries", "domains", "searches", "error",
     "skipped", "model", "months"}. `error` is a sentence for the reader when the
     search could not run; an empty `items` with no error means it ran and found
-    nothing in the window, which is an answer too."""
+    nothing in the window, which is an answer too.
+
+    For a brief about a brand in OWN_SOURCES (Pinterest), one of the searches
+    runs on its own, at the same time, on that brand's sites only — the others
+    stay on the research houses. Its figures go through the same checks and come
+    first. `own_wait`: how long to wait for it once the main search is done."""
     srcs = registry(iso, brand)
     doms = [d for s in srcs for d in s["domains"]]
     out = {"items": [], "dropped": [], "queries": [], "domains": doms, "searches": 0,
@@ -780,12 +847,26 @@ def search_numbers(client, model: str, *, brand: str, category: str, product: st
     if not doms:
         out["error"] = "the trusted list is empty"
         return out
-    prompt = numbers_prompt(brand, category, product, market, months, competitors, now, focus)
-    tool = {"type": "web_search_20250305", "name": "web_search", "max_uses": int(max_uses),
+    own = own_sources(brand)
+    own_doms = [d for s in own for d in s["domains"] if d in doms]   # LH_TRUSTED_OFF wins
+    uses = int(max_uses)
+    if own_doms and uses > 1:
+        uses -= 1                      # that one goes to the brand's own sites
+    prompt = numbers_prompt(brand, category, product, market, months, competitors, now, focus,
+                            searches=uses)
+    tool = {"type": "web_search_20250305", "name": "web_search", "max_uses": uses,
             "allowed_domains": doms}
     if iso and len(iso) == 2:
         tool["user_location"] = {"type": "approximate", "country": iso.upper()}
     models = [m for m in dict.fromkeys([model, fallback_model]) if m]
+    own_job = None
+    if own_doms and models:
+        from concurrent.futures import ThreadPoolExecutor
+        own_tool = {"type": "web_search_20250305", "name": "web_search", "max_uses": 1,
+                    "allowed_domains": own_doms}
+        own_pr = own_prompt(brand, own[0], category, product, market, months, now, focus)
+        _pool = ThreadPoolExecutor(max_workers=1)
+        own_job = (_pool, _pool.submit(_own_search, client, list(models), own_pr, own_tool))
     blocks, err = None, ""
     attempt = 0
     while attempt < 5 and models:
@@ -827,21 +908,64 @@ def search_numbers(client, model: str, *, brand: str, category: str, product: st
                 err = f"the search failed ({name}: {str(exc)[:160]})"
             break
     if blocks is None:
+        if own_job is not None:
+            own_job[0].shutdown(wait=False)
         out["error"] = err or "the search did not run"
         return out
     rd = read_search(blocks)
-    out["queries"] = rd["queries"][:8]
+    queries = list(rd["queries"])
+    allowed = set(tool["allowed_domains"])
+    if own_job is not None:
+        own_blocks, own_err = _own_result(own_job, own_wait)
+        own_name = own[0].get("name") or brand
+        out["own"] = {"name": own_name, "domains": own_doms, "queries": [], "error": own_err}
+        if own_blocks is not None:
+            ro = read_search(own_blocks)
+            out["own"]["queries"] = list(ro["queries"])
+            # Its lines go FIRST: in a brief about Pinterest, Pinterest's own
+            # figure leads when it holds up as well as the others.
+            off = len(ro["text"]) + 1
+            rd = {"text": ro["text"] + "\n" + rd["text"],
+                  "spans": list(ro["spans"]) + [(a + off, z + off, c) for a, z, c in rd["spans"]],
+                  "results": {**rd["results"], **ro["results"]},
+                  "queries": rd["queries"] + ro["queries"],
+                  # a second search it was not allowed is not a failure
+                  "errors": rd["errors"] + [e for e in ro["errors"] if e != "max_uses_exceeded"]}
+            allowed |= set(own_doms)
+            # The diagnostic lists the searches as plain text, so the label is
+            # part of the line: which one ran on the brand's own sites.
+            queries += [f"{q} (on {own_name}'s own sites)" for q in ro["queries"]]
+        else:
+            queries.append(f"({own_name}'s own sites: {own_err or 'no answer'})")
+    out["queries"] = queries[:8]
     out["searches"] = len(rd["queries"])
     out["search_errors"] = rd["errors"][:4]
     out["domains"] = tool["allowed_domains"]
     items, dropped = collect(rd, months=months, now=now, limit=limit,
                              sources=[dict(s, domains=tuple(d for d in s["domains"]
-                                                            if d in tool["allowed_domains"]))
+                                                            if d in allowed))
                                       for s in srcs])
     out["items"], out["dropped"] = items, dropped[:12]
+    if out.get("own") is not None:
+        out["own"]["kept"] = sum(1 for it in items if it.get("source") == out["own"]["name"])
     if not items and rd["errors"] and not rd["results"]:
         out["error"] = f"web search answered with an error ({', '.join(rd['errors'][:2])})"
     return out
+
+
+def _own_result(job, wait: float) -> tuple:
+    """The own-sites search's answer, waiting at most `wait` seconds more.
+    Returns (blocks or None, error sentence)."""
+    from concurrent.futures import TimeoutError as _FutTimeout
+    pool, fut = job
+    try:
+        return fut.result(timeout=max(0.0, float(wait)))
+    except _FutTimeout:
+        return None, "took too long"
+    except Exception as exc:          # _own_search never raises; belt and braces
+        return None, type(exc).__name__
+    finally:
+        pool.shutdown(wait=False)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
