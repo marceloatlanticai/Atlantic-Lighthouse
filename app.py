@@ -5637,9 +5637,48 @@ def _sv_parse_setup(text: str) -> tuple:
     return out, ""
 
 
+def _sv_brand_in_text(text: str, current: str = "") -> str:
+    """The brand a sentence names, when the prompt bar's model returned none.
+
+    30 Nov: "How do WNBA fans use Pinterest to plan game days…" came back with
+    no brand (the model read Pinterest as the product), and the field kept
+    HoneyBook — the brand of the brief that happened to be open. So: a client
+    or a brand searched before that the sentence names, the longest first;
+    else the current brand if the sentence names it; else "" (the note then
+    asks for one rather than running the wrong brand)."""
+    def toks(s: str) -> str:
+        return " " + " ".join(re.findall(r"[a-z0-9]+", (s or "").lower().replace("’", "'"))) + " "
+    hay = toks(text)
+    # name → (is one of our clients, briefs on file). With two names in one
+    # sentence ("Pinterest and the NY Liberty partnership") the client, then
+    # the brand we have searched most, then the one named first.
+    known: dict = {}
+    try:
+        for c in CLIENTS:
+            known[str(c)] = (1, 0)
+    except Exception:
+        pass
+    try:
+        for b in _sv_archive_brands():
+            nm = str(b.get("name") or b.get("key") or "")
+            old = known.get(nm, (0, 0))
+            known[nm] = (old[0], max(old[1], int(b.get("n") or 0)))
+    except Exception:
+        pass
+    hits = [n for n in known if len(n.strip()) >= 3 and toks(n).strip() and toks(n) in hay]
+    if hits:
+        return max(hits, key=lambda n: (known[n][0], known[n][1], -hay.find(toks(n)), len(toks(n))))
+    if current and toks(current).strip() and toks(current) in hay:
+        return current
+    return ""
+
+
 def _sv_setup_note(s: dict) -> str:
     """One line under the bar saying what it understood (HTML, escaped)."""
-    bits = [f"<b>{e(s['brand'])}</b>" if s.get("brand") else ""]
+    if s.get("_no_brand"):
+        bits = ["<b>no brand named — type it in Brand before running</b>"]
+    else:
+        bits = [f"<b>{e(s['brand'])}</b>" if s.get("brand") else ""]
     bits += [e(s.get(k, "")) for k in ("category", "product", "market")]
     if s.get("window") and _lhsrc:
         bits.append("last " + e(_lhsrc.window_label(s["window"])))
@@ -12085,6 +12124,13 @@ button[kind="primary"], [data-testid="stBaseButton-primary"],
         if _ask_go and str(_ask_txt or "").strip():
             with st.spinner("Reading the request…"):
                 _setup, _setup_err = _sv_parse_setup(_ask_txt)
+            if _setup and not (_setup.get("brand") or "").strip():
+                # No brand from the model: one the sentence names that we
+                # know, never the brand of whatever brief was open before.
+                _setup["brand"] = _sv_brand_in_text(
+                    _ask_txt, str(st.session_state.get("sv_brand") or ""))
+                if not _setup["brand"]:
+                    _setup["_no_brand"] = True
             if _setup:
                 # Into a pending slot and round again: a widget's value can be
                 # written before the widget exists in a run, never after.
@@ -12123,8 +12169,11 @@ button[kind="primary"], [data-testid="stBaseButton-primary"],
     _pending = st.session_state.pop("_sv_fields_from_report", None)
     if _ppend:
         # FROM THE PROMPT BAR. Only what it actually read is written; a field it
-        # left blank keeps what is there.
-        _nbr = (_ppend.get("brand") or "").strip() or str(st.session_state.get("sv_brand") or _active)
+        # left blank keeps what is there — except Brand: a request that names
+        # no brand we can tell clears it (30 Nov: HoneyBook stayed in the field
+        # for a question about Pinterest), and the note under the bar says so.
+        _nbr = ("" if _ppend.get("_no_brand") else
+                (_ppend.get("brand") or "").strip() or str(st.session_state.get("sv_brand") or _active))
         st.session_state["sv_brand"] = _nbr
         # Tell the next pass which client this brand is (or that it is none),
         # so it does not read the new brand as a switch of client and reset

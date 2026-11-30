@@ -93,7 +93,7 @@ REQUEST: \"\"\"{(text or '')[:700]}\"\"\"
 Answer ONLY with JSON:
 {{"brand": "", "category": "", "product": "", "market": "", "window_months": null, "competitors": "", "focus": "", "question": ""}}
 
-brand: the brand the brief is for, as written ("Puma"). Empty if the request names none.
+brand: the brand the brief is for, as written ("Puma"). When the request asks how people use, see or talk about a company, platform or app, that company is the brand ("How do WNBA fans use Pinterest…" → "Pinterest"), never part of the product. Empty if the request names none.
 category: the category it competes in, 1 to 3 words ("Basketball footwear").
 product: the specific product, 1 to 3 words ("Basketball shoes").
 market: exactly one of {mk}, or "" if the request does not say.
