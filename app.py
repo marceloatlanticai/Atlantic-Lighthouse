@@ -24,6 +24,104 @@ import urllib.parse
 from datetime import datetime, timezone
 from typing import Optional
 
+
+# ── Helper files uploaded while the app is running ─────────────────────────────
+# Files reach GitHub by hand and Streamlit Cloud pulls each upload into the
+# running app. app.py is read again on its next run, but a helper module that is
+# already in memory (sources.py, ingestion.py, live_core.py …) is only dropped
+# by the file watcher of a browser tab that was open at that moment, and only
+# on that tab's own next run. With no tab open, or one that never ran again,
+# every later visitor got the new app.py with the OLD helpers until a reboot.
+# 29 Nov: sources.py uploaded at 23:51, and two Pinterest briefs after it still
+# searched the old list of sites. (Reproduced on Streamlit 1.58: with no tab
+# open during the change, the helper stays old even after a rerun.)
+# So every run checks the helper files itself. A module whose file changed on
+# disk since it was loaded is dropped, with any helper that holds on to it, and
+# the imports below read it fresh; code already running keeps the module it
+# started with. Uploading session_core.py also clears what it keeps between
+# runs (the background scans, the live progress) — the same as a reboot does.
+# If anything in here fails, the app starts exactly as it always did.
+def _lh_drop_changed_helpers() -> list:
+    """Drop the helper modules whose .py changed since they were loaded.
+    Returns their names, sorted (empty on almost every run)."""
+    import sys
+    import time
+    import types
+    import threading
+    import importlib
+    here = os.path.dirname(os.path.abspath(__file__))
+    box = sys.modules.get("_lighthouse_helpers")
+    if box is None:
+        # A holder no file backs: nothing ever drops it, and it outlives reruns.
+        _new = types.ModuleType("_lighthouse_helpers")
+        _new.lock, _new.seen, _new.last = threading.Lock(), {}, None
+        box = sys.modules.setdefault("_lighthouse_helpers", _new)
+    with box.lock:
+        t0 = time.time()
+        local = {}
+        for name, mod in list(sys.modules.items()):
+            try:
+                f = getattr(mod, "__file__", None) or ""
+            except Exception:
+                continue
+            if name == "__main__" or not f.endswith(".py"):
+                continue
+            p = f if os.path.isabs(f) else os.path.abspath(f)
+            if os.path.dirname(p) != here:
+                continue
+            try:
+                s = os.stat(p)
+            except OSError:
+                continue
+            local[name] = (mod, (s.st_mtime_ns, s.st_size))
+        changed = set()
+        for name, (mod, sig) in local.items():
+            was = box.seen.get(name)
+            if was is not None:
+                if was != sig:
+                    changed.add(name)
+            elif box.last is None or sig[0] / 1e9 > box.last:
+                # Loaded before this check existed, or since the last check while
+                # the file changed too — no telling which came first.
+                changed.add(name)
+        if changed:
+            # A helper holding a changed one (import x / from x import f) would
+            # keep calling the old code: it goes too.
+            grew = True
+            while grew:
+                grew = False
+                for name, (mod, _sig) in local.items():
+                    if name in changed:
+                        continue
+                    for v in list(vars(mod).values()):
+                        try:
+                            owner = (v.__name__ if isinstance(v, types.ModuleType)
+                                     else getattr(v, "__module__", None))
+                            hit = isinstance(owner, str) and owner in changed
+                        except Exception:
+                            hit = False
+                        if hit:
+                            changed.add(name)
+                            grew = True
+                            break
+            for name in changed:
+                sys.modules.pop(name, None)
+                box.seen.pop(name, None)
+            importlib.invalidate_caches()
+        for name, (mod, sig) in local.items():
+            if name not in changed:
+                box.seen.setdefault(name, sig)
+        box.last = t0
+    return sorted(changed)
+
+
+try:
+    _lh_dropped = _lh_drop_changed_helpers()
+    if _lh_dropped:
+        print(f"[helpers] read again from disk: {', '.join(_lh_dropped)}", flush=True)
+except Exception as _lh_exc:
+    print(f"[helpers] check skipped ({type(_lh_exc).__name__}: {_lh_exc})", flush=True)
+
 import streamlit as st
 from dotenv import load_dotenv
 
