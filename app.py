@@ -7529,7 +7529,33 @@ def _sv_strong_terms(terms: list, meta: dict) -> set:
     # basketball SHOES. Focus words have to bring a friend.
     if meta.get("focus"):
         strong -= set(_sv_terms(str(meta.get("focus"))))
+    # …UNLESS THE FOCUS NAMES THE THING ITSELF (1 Dec). See _sv_focus_heads.
+    strong |= set(_sv_focus_heads(meta))
     return strong & set(terms)
+
+
+def _sv_focus_heads(meta: dict) -> list:
+    """The last word of each Must mention alternative — the thing itself —
+    when the product does not already say it.
+
+    The sports-fashion brief for Pinterest (1 Dec) had a Set up product as
+    loose as "Sports-inspired everyday wear", and the captions said "jersey"
+    and "outfit": the card gate threw out eleven Instagram posts and eight
+    TikToks for not saying "wear", and the cards came out all Reddit. When
+    Must mention names things the product does not, those things carry a post.
+    "Basketball" in a Puma "basketball shoes" brief is still only a modifier."""
+    meta = meta or {}
+    focus = str(meta.get("focus") or "")
+    if not (focus and _lhref):
+        return []
+    prod = set(_sv_expand(_sv_terms(str(meta.get("product", "")))))
+    prod |= {w.rstrip("s") for w in prod}
+    out = []
+    for words in _lhref.focus_items(focus):
+        h = words[-1]
+        if h not in prod and h.rstrip("s") not in prod and h not in out:
+            out.append(h)
+    return out
 
 
 def _sv_brand_terms(meta: dict, terms: list) -> set:
@@ -9998,6 +10024,8 @@ def _sv_sections(res: dict, sigs: list, category: str, which: tuple, mode: str =
         _mt = (res or {}).get("_meta", {}) or {}
         _terms = _sv_expand(_sv_terms(" ".join(str(_mt.get(k, "")) for k in
                                     ("category", "product", "brand", "competitors"))))
+        # …and what Must mention names when the product does not (1 Dec).
+        _terms += [h for h in _sv_focus_heads(_mt) if h not in _terms]
         # Resolved BEFORE the curated loop, because the model's picks now have
         # to clear the language gate too. See the comment there.
         _lang = MARKETS.get(str(_mt.get("market", "")), {}).get("lang", "")

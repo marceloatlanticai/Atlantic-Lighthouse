@@ -114,13 +114,31 @@ def focus_hit(text: str, items: list) -> bool:
         return True
     low = (text or "").lower()
     have = {_stem(w) for w in _W.findall(low)}
+
+    def has(w: str) -> bool:
+        return _stem(w) in have or any(len(f) >= 5 and f in low for f in _forms(w))
+
     for words in items:
-        if all(_stem(w) in have or any(len(f) >= 5 and f in low for f in _forms(w))
-               for w in words):
+        if all(has(w) for w in words):
             return True
         if len(words) > 1:
             head = "".join(words[:-1])
             if any(len(head + f) >= 6 and head + f in low for f in _forms(words[-1])):
+                return True
+        if len(words) >= 3:
+            # THREE WORDS ARE RARELY WRITTEN IN FULL. The Set up copies the
+            # question's phrase ("tunnel walk fit", "game day outfit", 1 Dec)
+            # however it is asked not to, and people post "tunnel fit",
+            # "#tunnelfit", "gameday outfit". The first word and the last — the
+            # thing itself — are enough; the middle one may be missing or glued
+            # to the first. "Outfit of the day" still does not pass "game day
+            # outfit": it has no game in it.
+            first, last = words[0], words[-1]
+            front = "".join(words[:-1])
+            first_ok = has(first) or front in low
+            last_ok = has(last) or any((front + f) in low or (first + f) in low
+                                       for f in _forms(last))
+            if first_ok and last_ok:
                 return True
     return False
 
