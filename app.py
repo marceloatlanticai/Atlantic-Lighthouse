@@ -6105,6 +6105,61 @@ def _sv_social_queries(product: str, brand: str, competitors: str,
     return uniq
 
 
+def _sv_env_int(name: str, default: int, lo: int, hi: int) -> int:
+    """A whole number from the secrets, clamped; the default when unset or junk."""
+    try:
+        return max(lo, min(hi, int(str(os.environ.get(name, "") or default).strip())))
+    except (TypeError, ValueError):
+        return default
+
+
+# ── MORE OF WHAT PEOPLE POST (1 Dec) ──────────────────────────────────────────
+# Pat: "bolster the sources". The three paid networks used to bring 20 posts
+# each, split across four searches — five per search, before Must mention and
+# the gates took their share. Twice as deep now, and the secrets can move it
+# (APIFY_TIKTOK_POSTS, APIFY_INSTAGRAM_POSTS, APIFY_X_POSTS; Reddit's fallback
+# reads APIFY_REDDIT_POSTS in ingestion.py). Apify bills per post: at today's
+# list prices 40 + 40 + 40 is roughly US$0.25–0.35 a scan, against ~US$0.12.
+_SV_APIFY_POSTS = {"tiktok": _sv_env_int("APIFY_TIKTOK_POSTS", 40, 8, 120),
+                   "instagram": _sv_env_int("APIFY_INSTAGRAM_POSTS", 40, 8, 120),
+                   "twitter": _sv_env_int("APIFY_X_POSTS", 40, 8, 120)}
+# HOW MANY POSTS THE BRIEF READS. It was the first 60 of the list — in the
+# order the sources happened to finish, so the slow paid networks (TikTok,
+# Instagram, X) were the ones cut off. The list is now dealt network by network
+# (_sv_balance) and the brief reads 100 of it. LH_BRIEF_POSTS moves it.
+_SV_BATCH = _sv_env_int("LH_BRIEF_POSTS", 100, 40, 160)
+# The order networks are dealt in: people first, then the press and the web.
+_SV_DEAL_ORDER = ("tiktok", "instagram", "twitter", "reddit", "youtube", "pinterest",
+                  "hacker_news", "gdelt", "web")
+
+
+def _sv_balance(sigs: list) -> list:
+    """The collection dealt one network at a time, each network's best first.
+
+    Within a network: the posts the Refine question's own searches found lead
+    (they answer what was asked), then by engagement (_sv_weight). Posts with
+    no engagement numbers — news, the web — keep the order they came in. Then
+    round-robin across networks, so any cut of the list (the brief's batch)
+    carries every network instead of whichever answered first."""
+    groups: dict = {}
+    for s in sigs or []:
+        if isinstance(s, dict):
+            groups.setdefault(str(s.get("source") or ""), []).append(s)
+    for g in groups.values():
+        g.sort(key=lambda s: (0 if (s.get("meta") or {}).get("q") else 1,
+                              -_sv_weight(s.get("meta") or {})))
+    order = ([k for k in _SV_DEAL_ORDER if k in groups]
+             + [k for k in groups if k not in _SV_DEAL_ORDER])
+    lists = [groups[k] for k in order]
+    out, i = [], 0
+    while any(i < len(g) for g in lists):
+        for g in lists:
+            if i < len(g):
+                out.append(g[i])
+        i += 1
+    return out
+
+
 def _sv_gather(search_terms: str, active: str, market: str = DEFAULT_MARKET,
                progress=None, product: str = "", brand: str = "",
                competitors: str = "", archive: Optional[list] = None,
@@ -6351,8 +6406,10 @@ def _sv_gather(search_terms: str, active: str, market: str = DEFAULT_MARKET,
         # deep and let the engagement sort pick from a pool of 20 instead of 12.
         # Apify bills per result, so this is roughly US$0.06 → US$0.11 a scan —
         # inside the budget already approved for three queries and never spent.
+        # Deeper again on 1 Dec: _SV_APIFY_POSTS (40 a network by default).
         jobs["tiktok"] = lambda: _across(
-            lambda q, n: scrape_tiktok(q, api_token=apify, n=n, fetch_comments=False), 20)
+            lambda q, n: scrape_tiktok(q, api_token=apify, n=n, fetch_comments=False),
+            _SV_APIFY_POSTS["tiktok"])
         # 12, not 5. The old cap was set when this scraper fired ONE hopeless
         # compound hashtag, so a low limit was pure damage control. Now the
         # budget is split across three plausible tags (~5 posts each), and the
@@ -6369,8 +6426,10 @@ def _sv_gather(search_terms: str, active: str, market: str = DEFAULT_MARKET,
                                    list(dict.fromkeys([*(_xq or []), *_sq])), market)
             if tags:
                 _ig_pick["tags"] = tags
-                return scrape_instagram(" ".join(tags), api_token=apify, n=20, tags=tags)
-            return _across(lambda q, n: scrape_instagram(q, api_token=apify, n=n), 20)
+                return scrape_instagram(" ".join(tags), api_token=apify,
+                                        n=_SV_APIFY_POSTS["instagram"], tags=tags)
+            return _across(lambda q, n: scrape_instagram(q, api_token=apify, n=n),
+                           _SV_APIFY_POSTS["instagram"])
         jobs["instagram"] = _ig_job
         # X GETS SHORT PHRASES WITH MUST MENTION (30 Nov) — see _sv_x_queries.
         # One fast call inside this lane, then the same four searches' budget.
@@ -6381,8 +6440,10 @@ def _sv_gather(search_terms: str, active: str, market: str = DEFAULT_MARKET,
                                    list(dict.fromkeys([*(_xq or []), *_sq])), market)
             if qs:
                 _x_pick["queries"] = qs
-                return _across(lambda q, n: scrape_twitter(q, api_token=apify, n=n), 20, qs)
-            return _across(lambda q, n: scrape_twitter(q, api_token=apify, n=n), 20)
+                return _across(lambda q, n: scrape_twitter(q, api_token=apify, n=n),
+                               _SV_APIFY_POSTS["twitter"], qs)
+            return _across(lambda q, n: scrape_twitter(q, api_token=apify, n=n),
+                           _SV_APIFY_POSTS["twitter"])
         jobs["twitter"] = _x_job
         # PINS, SCRAPED — only when a person switched it on (PINTEREST_SCRAPE),
         # and never for a brief about Pinterest: its terms forbid scraping, and
@@ -6586,7 +6647,7 @@ def _sv_gather(search_terms: str, active: str, market: str = DEFAULT_MARKET,
     _aa = re.sub(r"[^a-z0-9]", "", str(active or "").lower())
     if _ab and _aa and _ab not in _aa and _aa not in _ab:
         tally["archive"] = f"skipped (saved posts are {active}'s; this search is for {brand})"
-        return out, tally
+        return _sv_balance(out), tally
     try:
         n = skipped = old = 0
         # `archive` lets a caller hand in signals it loaded itself. The session
@@ -6619,7 +6680,9 @@ def _sv_gather(search_terms: str, active: str, market: str = DEFAULT_MARKET,
         tally["archive"] = f"{n} ({', '.join(_why)})" if _why else n
     except Exception as exc:
         tally["archive"] = f"ERROR {exc}"
-    return out, tally
+    # Dealt network by network, each network's best first (_sv_balance): the
+    # brief reads the first _SV_BATCH, and every network makes that cut.
+    return _sv_balance(out), tally
 
 
 
@@ -6632,7 +6695,7 @@ def _sv_synthesize(signals: list, category: str, competitors: list, brand: str =
         return {}
     import anthropic
     client = anthropic.Anthropic(api_key=api_key)
-    batch = signals[:60]
+    batch = signals[:_SV_BATCH]
     # EVERY SIGNAL NOW CARRIES ITS DATE. The model used to read sixty posts with
     # no idea which were from this week and which from 2019, so an old video with
     # thirty million views looked like the loudest thing happening today.
@@ -7019,7 +7082,7 @@ def _sv_one_current(res: dict, sigs: list, active: str, avoid: list,
             return {}, sigs, (f"Nothing collected for this brief, or saved for {active}, mentions "
                               f"“{custom}”. Add it to Must mention and run a scan to go and find it.")
     else:
-        cand = list(enumerate(sigs[:60]))
+        cand = list(enumerate(sigs[:_SV_BATCH]))
     listing = _sv_sig_listing([s_ for _, s_ in cand])
     keep = "\n".join(f"- {t}" for t in avoid if t)
     ask = (f'The team wants a current about "{custom}". Build it ONLY from the signals below '
@@ -7943,14 +8006,14 @@ def _sv_finish_result(result: dict, signals: list, *, brand: str, category: str,
             _tq_ok = []
             for _t in (_qa.get("touched") or []):
                 try:
-                    _sgq = signals[:60][int(_t.get("i"))]
+                    _sgq = signals[:_SV_BATCH][int(_t.get("i"))]
                 except Exception:
                     continue
                 _txq = _sv_dehash(_sv_body(_sgq))
                 if not (_sv_is_listing(_txq) or _sv_is_job(_txq) or _sv_is_explicit(_txq)):
                     _tq_ok.append(_t)
             _qstats = _lhref.question_stats(
-                signals[:60], _tq_ok,
+                signals[:_SV_BATCH], _tq_ok,
                 label=lambda sg: _SV_SRC_LABEL.get(str(sg.get("source", "")),
                                                    str(sg.get("source", "")).title()))
             result["_question"] = {
@@ -9007,8 +9070,10 @@ def _sv_diagnostics(res: dict):
                               if k in _paid and isinstance(v, int))
                 st.caption(f"Streamlit {st.__version__} · component height: "
                            f"{'measured by Streamlit (st.iframe)' if hasattr(st, 'iframe') else 'PYTHON ESTIMATE — st.iframe missing, expect blank space under the brief'}")
-                st.caption(f"Apify returned {_billed} items this run. The caps in the "
-                           f"code are TikTok 8 · Instagram 12 · X 8 = 28. Well under "
+                st.caption(f"Apify returned {_billed} items this run. The caps are TikTok "
+                           f"{_SV_APIFY_POSTS['tiktok']} · Instagram {_SV_APIFY_POSTS['instagram']} · "
+                           f"X {_SV_APIFY_POSTS['twitter']} = {sum(_SV_APIFY_POSTS.values())} "
+                           f"(APIFY_*_POSTS in the secrets). Well under "
                            f"that means a scraper is failing quietly, not that the "
                            f"scan was cheap.")
 
@@ -16690,6 +16755,21 @@ def _lv_listen(sess: dict) -> dict:
             "mic_ack": int(sess.get("last_seq", -1))}
 
 
+_LV_SHOW_KEYS = ("room", "time")
+
+
+def _lv_show(sess: dict) -> dict:
+    """What the session screen shows besides the parts and their currents:
+    "room" — the microphone, the names and the transcript; "time" — the run of
+    show with its minutes, the session's clock and each part's timer.
+
+    BOTH OFF unless the team switches them on in the preparation page (Pat,
+    1 Dec: for the client, no microphone panel and no clocks). Sessions made
+    before the switch existed open the simple screen too."""
+    sh = sess.get("show") if isinstance(sess.get("show"), dict) else {}
+    return {k: bool(sh.get(k)) for k in _LV_SHOW_KEYS}
+
+
 def _lv_state(sess: dict) -> dict:
     lines, people, labels = _lv_people(sess)
     pv = _sc.people_view(sess, lines, pending=_rm_intro_pending(sess))
@@ -16735,6 +16815,7 @@ def _lv_state(sess: dict) -> dict:
                          client_meta=" · ".join(x for x in (stp.get("category"), stp.get("product"),
                                                              stp.get("market")) if x))
     st_["saved_ok"] = not sess.get("_save_failed")
+    st_["show"] = _lv_show(sess)
     st_["tide"] = _lc.tide_view((sess.get("dig") or {}).get("tide")) if _lc_has("tide_view") else {}
     st_["intro"]["pending"] = sorted(_rm_intro_pending(sess))
     # Tap mode: who was tapped last is shown as speaking.
@@ -16811,6 +16892,21 @@ def _lv_run_screen(sess: dict) -> None:
 def _lv_css() -> str:
     s = "'Telegraf', 'Space Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif"
     return f"""<style>
+/* TEXT FIELDS: WHITE, BLACK TYPE (Pat, 1 Dec). The Overview paints its fields
+   itself; these pages did not, so a browser that kept Streamlit's dark theme
+   drew the client's answers dark grey on a dark field — unreadable. Same
+   field as everywhere else now, whatever theme the browser remembers. */
+.block-container [data-testid="stTextArea"] textarea,
+.block-container [data-testid="stTextInput"] input {{
+  background:#ffffff !important; color:#000000 !important; -webkit-text-fill-color:#000000 !important;
+  caret-color:#000000 !important; font-family:{s} !important; }}
+.block-container [data-testid="stTextArea"] [data-baseweb="textarea"],
+.block-container [data-testid="stTextInput"] [data-baseweb="input"],
+.block-container [data-testid="stTextInput"] [data-baseweb="base-input"] {{
+  background:#ffffff !important; border-color:#000000 !important; }}
+.block-container [data-testid="stTextArea"] textarea::placeholder,
+.block-container [data-testid="stTextInput"] input::placeholder {{
+  color:#666666 !important; -webkit-text-fill-color:#666666 !important; }}
 .lv-h {{ font-family:{s}; font-size:28px; font-weight:700; letter-spacing:-.015em; line-height:1.1;
   color:#000; border-top:3px solid #000; padding-top:14px; margin:46px 0 6px; }}
 .lv-h span {{ color:#0000ff; margin-right:10px; }}
@@ -16868,11 +16964,13 @@ def _lv_css() -> str:
 [class*="st-key-lv_opt_"] label:has(input:checked) > div:has(> svg) {{
   background-color:#0000ff !important; border-color:#0000ff !important; }}
 [class*="st-key-lv_opt_"] label p {{ font-family:{s}; font-size:14px; font-weight:700; color:#000; }}
-/* the live session's header: the internal area's wordmark, then where you are */
-.lv-brand {{ display:flex; align-items:center; gap:14px; }}
-.lv-brand svg {{ width:170px; height:auto; display:block; }}
-.lv-brand span {{ font-family:{s}; font-size:11px; letter-spacing:.16em; text-transform:uppercase; font-weight:700;
-  color:#0000ff; border-left:1.5px solid #000; padding-left:14px; }}
+/* the live session's header: the internal area's wordmark, then where you are.
+   Bigger (Marcelo, 1 Dec), to match the session screen's 300px top bar. */
+.lv-brand {{ display:flex; align-items:center; gap:18px; }}
+.lv-brand svg {{ width:300px; height:auto; display:block; }}
+.lv-brand span {{ font-family:{s}; font-size:13px; letter-spacing:.16em; text-transform:uppercase; font-weight:700;
+  color:#0000ff; border-left:1.5px solid #000; padding-left:18px; }}
+@media (max-width: 820px) {{ .lv-brand svg {{ width:200px; }} }}
 .lv-links {{ display:flex; gap:20px; align-items:baseline; flex-wrap:wrap; justify-content:flex-end; }}
 /* What is moving — the Tideline read as three columns */
 .lv-tide {{ font-family:{s}; border:1.5px solid #000; padding:16px 20px 14px; margin:16px 0 26px; }}
@@ -17342,6 +17440,20 @@ def _lv_prep(sess: dict, user: str) -> None:
     st.markdown(f'<div class="lv-note">The screen the room looks at — {n_cur} current{"s" if n_cur != 1 else ""} '
                 'on it so far. Open it on the computer that will be in the meeting, in Chrome or Edge.</div>',
                 unsafe_allow_html=True)
+    # What the session screen shows besides the parts and their currents (Pat,
+    # 1 Dec): the room and the times stay off unless they are switched on here.
+    sh = _lv_show(sess)
+    st.markdown('<div class="lv-note" style="margin-top:14px"><b>Also on the screen</b> — off unless you '
+                'switch it on. Off, the client sees the four parts and their currents, nothing else.</div>',
+                unsafe_allow_html=True)
+    with st.container(key="lv_show"):
+        room_on = st.toggle("The room — microphone, names and transcript", value=sh["room"],
+                            key=f"lv_show_room_{sess['id']}")
+        time_on = st.toggle("Time — the run of show and a timer on each part", value=sh["time"],
+                            key=f"lv_show_time_{sess['id']}")
+    if (room_on, time_on) != (sh["room"], sh["time"]):
+        sess["show"] = {"room": bool(room_on), "time": bool(time_on)}
+        _lv_save(sess, force=True)
 
     # ── 1 · The client's questions ───────────────────────────────────────
     n_ans, n_q = _lc.intake_progress(intake or {})

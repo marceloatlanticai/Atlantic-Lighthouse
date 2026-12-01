@@ -298,8 +298,10 @@ def _reddit_actor_input(actor_id: str, queries: list, t: str, cap: int) -> dict:
         if tok:
             inp["sessionToken"] = tok
         return inp
-    # apify/reddit-scraper, and any actor that reads its input
-    per = max(5, min(10, -(-cap // max(1, len(queries)))))
+    # apify/reddit-scraper, and any actor that reads its input. The cap is
+    # split across the searches; 40 a search at most (it was 10, which held a
+    # 50-post cap at 40 — 1 Dec).
+    per = max(5, min(40, -(-cap // max(1, len(queries)))))
     return {"scrapeMode": "posts", "searchQueries": queries, "searchSort": "relevance",
             "searchTimeFilter": t, "maxSearchResultsPerQuery": per, "includeNsfw": False}
 
@@ -459,9 +461,13 @@ def _scrape_reddit_apify(topic: str, subs: list, max_items: int,
         ac = ApifyClient(token)
         if callback:
             callback(f"[Reddit] Apify ({actor_id}): {len(queries)} searches, by relevance, past {t}")
-        # About thirty posts in all: billed per post, and a run cut short by
-        # timeout_secs can come back EMPTY.
-        cap = max(25, min(30, max_items * 3))
+        # Billed per post, and a run cut short by timeout_secs can come back
+        # EMPTY. About thirty posts used to be the cap; 50 now (1 Dec, Pat:
+        # "bolster the sources"), and APIFY_REDDIT_POSTS in the secrets moves it.
+        try:
+            cap = max(10, min(150, int(os.environ.get("APIFY_REDDIT_POSTS", "") or 50)))
+        except ValueError:
+            cap = 50
         run = _apify_call(ac.actor(actor_id), cap=_REDDIT_RUN_CAP,
                           run_input=_reddit_actor_input(actor_id, queries, t, cap))
         _get = (lambda k_: run.get(k_)) if isinstance(run, dict) else (lambda k_: getattr(run, k_, None))

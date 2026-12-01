@@ -28,6 +28,7 @@
 :root{
   --ink:#000;--paper:#fff;--blue:#0000ff;--press:#0000cc;--red:#ff383c;--red-text:#ed0005;--body:#222;--meta:#666;
   --hair:#ddd;--row:#eee;--track:#ececec;--rad:10.5px;
+  --mast:#eef0f4;   /* the masthead's pale band (João's comp, eyedropped by eye) */
   --sans:'Telegraf','Space Grotesk','Helvetica Neue',Helvetica,Arial,sans-serif;
   --gut:max(32px,calc((100% - 1240px)/2));
 }
@@ -52,28 +53,35 @@ a{color:var(--blue)}
 .btn.sm{font-size:12px;padding:6px 12px}
 .quiet{font-size:12.5px;color:var(--meta)}
 
-/* top bar: wordmark · client · the run of show as steps · the pile of selects.
-   BIGGER FOR THE ROOM (João, 1 Dec): this bar is read from across a table on a
-   projector, and at 152px / 12px the wordmark and the client line were too
-   small to carry the screen. The wordmark and the client line take a row of
-   their own; the run of show sits under them, so nothing gets squeezed. */
-.top{display:flex;align-items:center;gap:14px 28px;padding:26px var(--gut) 20px;border-bottom:3px solid var(--ink);flex-wrap:wrap;background:#fff}
-.wm{display:block;width:300px;flex:none;line-height:0}
+/* top bar — JOÃO'S MASTHEAD (1 Dec, from his Photoshop comp). One centred
+   axis on a pale band, read from across a table on a projector: the wordmark
+   at about half the screen, the client under it, the run of show under that.
+   The band meets the part below with no rule. ‹ Prepare and the pile of
+   selects (shown once there is one) sit quietly in the corners, on the
+   content's edges, so the axis stays clean.
+   Measured on the comp (a window about 1716px wide): wordmark 830px, client
+   19px, steps 13px, 82px above the wordmark, 42px under the steps. Below that
+   width everything scales with the window; the wordmark stops at 840px. */
+.top{position:relative;display:flex;flex-direction:column;align-items:center;text-align:center;
+     padding:clamp(48px,4.8vw,84px) var(--gut) clamp(28px,2.45vw,44px);background:var(--mast)}
+.wm{display:block;width:min(840px,48.5vw);line-height:0}
 .wm svg{width:100%;height:auto;display:block}
-.client{font-size:19px;line-height:1.3;color:var(--meta);flex:1 1 360px}
+.client{font-size:19px;line-height:1.3;color:var(--meta);margin-top:clamp(14px,1.25vw,22px);max-width:100%}
 .client b{color:var(--ink);font-weight:700}
-.steps{display:flex;gap:6px;flex-wrap:wrap;flex:1 1 100%;justify-content:flex-start}
+.unsaved{font-size:12px;font-weight:700;color:var(--red-text);letter-spacing:.06em;margin-top:6px}
+.unsaved:empty{display:none}
+.steps{display:flex;gap:6px;flex-wrap:wrap;justify-content:center;margin-top:clamp(28px,3.55vw,61px)}
 .step{border:1.5px solid var(--ink);border-radius:var(--rad);background:#fff;font-size:13px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:8px 13px;color:var(--ink)}
 .step.on{background:var(--blue);border-color:var(--blue);color:#fff}
 .step.done{border-color:var(--blue);color:var(--blue)}
-.pile{border:1.5px solid var(--blue);border-radius:var(--rad);padding:8px 14px;font-size:14px;font-weight:700;color:var(--blue);background:#fff}
-.prepl{border:none;background:none;font-size:13px;font-weight:700;color:var(--meta);text-decoration:underline;padding:4px 2px}
-.unsaved{font-size:12px;font-weight:700;color:var(--red-text);letter-spacing:.06em}
-/* first row: wordmark · client · selects · Prepare; second row: the run of show */
-.wm{order:0}.client,.unsaved{order:1}.pile{order:2}.prepl{order:3}.steps{order:4}
-/* a 13-inch laptop (1280px): the nine steps still fit one line */
-@media(max-width:1400px){.step{font-size:12px;padding:7px 10px;letter-spacing:.06em}}
-@media(max-width:820px){.wm{width:200px}.client{font-size:15px}.top{padding:18px var(--gut) 14px}}
+.pile{position:absolute;top:22px;right:var(--gut);border:1.5px solid var(--blue);border-radius:var(--rad);padding:7px 13px;font-size:13px;font-weight:700;color:var(--blue);background:#fff}
+.pile.none{display:none}
+.prepl{position:absolute;top:26px;left:var(--gut);border:none;background:none;font-size:13px;font-weight:700;color:var(--meta);text-decoration:underline;padding:4px 2px}
+.prepl:hover{color:var(--ink)}
+.wm{order:0}.client{order:1}.unsaved{order:2}.steps{order:3}
+/* the comp's 13px steps stay on one line down to a small laptop */
+@media(max-width:1120px){.step{font-size:12px;padding:7px 10px;letter-spacing:.06em}}
+@media(max-width:820px){.top{padding:58px var(--gut) 24px}.wm{width:min(84vw,420px)}.client{font-size:15px;margin-top:12px}.steps{margin-top:20px}.pile{top:14px}.prepl{top:18px}}
 
 .screen{display:none}
 .screen.on{display:block}
@@ -293,6 +301,14 @@ a{color:var(--blue)}
 .said{margin-top:8px;font-size:12px;line-height:1.5;color:var(--body);font-style:italic}
 .said b{font-style:normal}
 @media(max-width:1100px){.seclay{grid-template-columns:1fr}.room{position:static}}
+/* THE SIMPLE SCREEN (Pat, 1 Dec): the room and the times stay off the screen
+   unless the team turns them on in the preparation page. Without the room a
+   part takes the full width and its currents go three across — each as wide
+   as it was beside the room. */
+.seclay.solo{grid-template-columns:1fr}
+.grid2.wide{grid-template-columns:repeat(3,1fr)}
+@media(max-width:1100px){.grid2.wide{grid-template-columns:1fr 1fr}}
+@media(max-width:820px){.grid2.wide{grid-template-columns:1fr}}
 @media(max-width:820px){.sides>div+div{border-left:none;padding-left:0;border-top:1px solid var(--ink)}.sd{font-size:20px}.grid2,.grid3,.tens,.tcols,.sides{grid-template-columns:1fr}.head{font-size:30px}.head.xl{font-size:36px}.ros{grid-template-columns:repeat(3,1fr)}}
 @media(prefers-reduced-motion:reduce){.bar i{animation:none;width:100%}.live.on i,.live.wait i{animation:none}}
 </style>
@@ -303,7 +319,7 @@ a{color:var(--blue)}
   <div class="client" id="clientline"></div>
   <span class="unsaved" id="unsaved"></span>
   <div class="steps" id="steps"></div>
-  <div class="pile" id="pile">Selects · 0</div>
+  <div class="pile none" id="pile">Selects · 0</div>
   <button class="prepl" id="prepl" title="Back to the preparation page — the microphone stops">‹ Prepare</button>
 </div>
 <div class="screen" id="s-setup"></div>
@@ -427,6 +443,8 @@ a{color:var(--blue)}
   }
   function render(force) {
     if (!V) return;
+    // the room switched off while the microphone was on: it stops with the panel
+    if (!shows("room") && eng.listening()) eng.stop();
     // the full report is shown for the visit to the brief: leaving puts it away
     if (V.screen !== "brief" && (L.fullOn || L.fullHtml)) { L.fullOn = false; L.fullHtml = ""; }
     var sig = JSON.stringify([V, L.editing, L.evOpen, L.people, L.settings, L.tabOn, L.tabWhy, L.pdfWait, L.fullOn, L.fullGot, L.txtWait]);
@@ -458,6 +476,7 @@ a{color:var(--blue)}
       return '<button class="step ' + (i === idx ? "on" : (i < idx ? "done" : "")) + '" data-step="' + i + '"><span style="opacity:.55;margin-right:5px">' + i + '</span>' + s[1] + '</button>';
     }).join("");
     $("pile").textContent = "Selects · " + V.selects.length;
+    $("pile").classList.toggle("none", !V.selects.length);   // the corner stays empty until the room keeps one
     $("unsaved").textContent = V.saved_ok === false ? "Not saved — retrying" : "";
   }
 
@@ -491,22 +510,30 @@ a{color:var(--blue)}
       '<div class="tfoot">' + d.length + ' readings, ' + esc(d[0] || "") + ' to ' + esc(d[d.length - 1] || "") +
       '. Persistence, not loudness: a long run is a shift, and a current that stopped may be the story the brand was briefing against.</div></div>';
   }
+  // What the screen shows besides the parts and their currents (Pat, 1 Dec):
+  // "room" — the microphone, the names and the transcript; "time" — the run of
+  // show with its minutes, the session's clock and each part's timer. Both off
+  // unless the team turns them on in the preparation page; a state that does
+  // not say (an older app) gets the simple screen too.
+  function shows(k) { return !!(V && V.show && V.show[k]); }
   function drawSetup() {
+    var room = shows("room"), time = shows("time");
     var ros = (V.ros || []).map(function (r) { return '<div><b>' + r[0] + '′</b>' + esc(r[1]) + '</div>'; }).join("");
     var names = (V.room_names || "").trim();
     $("s-setup").innerHTML =
-      '<section class="sec blue"><div class="lbl">Live session · 2 hours' + (V.elapsed != null ? ' · <span id="clock">' + mmss(V.elapsed) + '</span> in' : '') + '</div>' +
+      '<section class="sec blue"><div class="lbl">Live session' + (time ? ' · 2 hours' + (V.elapsed != null ? ' · <span id="clock">' + mmss(V.elapsed) + '</span> in' : '') : '') + '</div>' +
       '<div class="head xl" style="margin:14px 0 18px">Find something you weren\'t looking for</div>' +
       '<div class="lead">Four parts, each dug by Lighthouse before we met. The room discusses, keeps what is true and kills what is not; the selects become the raw material for the countercurrents.</div>' +
-      '<div class="ros">' + ros + '</div></section>' +
-      '<section class="sec"><div class="seclay"><div>' +
+      (time ? '<div class="ros">' + ros + '</div>' : '') + '</section>' +
+      '<section class="sec"><div class="seclay' + (room ? '' : ' solo') + '"><div>' +
       '<div class="lbl">From the intake</div><div class="head blue" style="margin:14px 0 22px">What the room already told us</div>' +
       '<div class="grid3">' + cardsHtml() + '</div>' +
       (names ? '<div class="box" style="margin-top:16px"><div class="micro" style="color:var(--blue)">Who will be in the room</div><p>' + esc(names).replace(/\n/g, "<br>") + '</p></div>' : '') +
       tideHtml() +
-      '<div class="nav"><span class="k">Start listening on the right, and run a round of introductions so Lighthouse knows who is who.</span>' +
+      '<div class="nav"><span class="k">' + (room ? 'Start listening on the right, and run a round of introductions so Lighthouse knows who is who.'
+                                                  : 'Lighthouse dug four parts before the meeting: Company, Competition, Customer and Climate.') + '</span>' +
       '<button class="btn" data-go="sec" data-sec="0">Start · Company currents ›</button></div>' +
-      '</div>' + roomHtml(true) + '</div></section>';
+      '</div>' + (room ? roomHtml(true) : '') + '</div></section>';
   }
 
   // "Dana Reyes" → "Dana"; a voice with no name yet keeps its letter ("Voice C").
@@ -538,7 +565,7 @@ a{color:var(--blue)}
             '<div class="micro" style="margin:4px 0">What it says</div><textarea id="twb-' + c.id + '" class="twb" rows="4" maxlength="420">' + esc(L.draftsB[c.id] != null ? L.draftsB[c.id] : (c.b || "")) + '</textarea>' +
             '<div class="dec" style="margin-top:0"><button class="on" data-save="' + c.id + '">Save</button><button data-cancel="1">Cancel</button></div>'
           : '<h3>' + esc(c.t) + '</h3><p class="b">' + esc(c.b) + '</p>') +
-      evHtml(c) + roomBits(c) +
+      evHtml(c) + (shows("room") ? roomBits(c) : "") +
       '<div class="dec">' +
       '<button class="' + (d === "keep" ? "on" : "") + '" data-dec="keep" data-id="' + c.id + '">✓ Keep</button>' +
       '<button class="' + (d === "star" ? "on" : "") + '" data-dec="star" data-id="' + c.id + '">★ Star</button>' +
@@ -562,17 +589,21 @@ a{color:var(--blue)}
     }).join("");
     var moreRun = (sc.chat || []).some(function (q) { return q.kind === "more" && q.status === "running"; });
     var tries = (V.curious || []).map(function (q, k) { return '<button data-try="' + k + '">' + esc(q) + '</button>'; }).join("");
+    var room = shows("room"), time = shows("time");
+    // top right of the band: the part's timer (time) and "listening" (room)
+    var timer = (time || room) ? '<div class="timer">' + (time ? '<span id="sectimer"></span>' : '') +
+      (room ? '<span class="listening" id="listening">◉ Lighthouse is listening</span>' : '') + '</div>' : '';
     $("s-sec").innerHTML =
       '<section class="sec blue"><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:20px;flex-wrap:wrap"><div>' +
       '<div class="lbl">Part ' + (i + 1) + ' of 4 · ' + esc(sc.key) + '</div><div class="head" style="margin-top:14px">' + esc(sc.head) + '</div>' +
       '<div class="lead" style="margin-top:12px">' + esc(sc.q) + '</div></div>' +
-      '<div class="timer"><span id="sectimer"></span><span class="listening" id="listening">◉ Lighthouse is listening</span></div></div>' +
+      timer + '</div>' +
       '<div class="loop"><span class="done">Dig ✓</span><span class="' + (anyDec ? "" : "on") + '">Discuss</span><span class="' + (anyDec ? "on" : "") + '">Decide</span></div>' +
       (dug ? '<div class="dugnote">' + dug + '</div>' : "") +
-      '<div class="seclay"><div>' +
-      (cur.length ? '<div class="grid2">' + cur.map(curHtml).join("") + '</div>'
+      '<div class="seclay' + (room ? '' : ' solo') + '"><div>' +
+      (cur.length ? '<div class="grid2' + (room ? '' : ' wide') + '">' + cur.map(curHtml).join("") + '</div>'
                   : '<div class="empty-w">Nothing on screen for this part yet. Add what the room knows, or ask Lighthouse below.</div>') +
-      '</div>' + roomHtml(false) + '</div>' +
+      '</div>' + (room ? roomHtml(false) : '') + '</div>' +
       '<div class="addrow"><input id="add-in" maxlength="120" placeholder="+ Add a current — something the room knows that the data did not find"><button class="btn inv sm" data-add="1">Add</button></div>' +
       '<div class="chat"><div class="lbl">Ask Lighthouse</div>' +
       '<div class="rowc"><input id="ask-in" maxlength="300" placeholder="Ask about something the room just said — e.g. “what about Gen Z planners?”"><button class="btn inv" data-ask="1">Dig ›</button></div>' +
@@ -821,7 +852,7 @@ a{color:var(--blue)}
     if (!V || /INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName || "")) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     var k = e.key.toLowerCase();
-    if (/^[1-9]$/.test(k) && (V.listen || {}).engine !== "aai") {
+    if (/^[1-9]$/.test(k) && (V.listen || {}).engine !== "aai" && shows("room")) {
       var p = (V.people || [])[+k - 1]; if (p) act({ type: "tap", who: p.id, at: Date.now() });
       return;
     }
