@@ -5745,6 +5745,63 @@ def _sv_set_q(text: str) -> None:
     st.session_state["sv_q"] = text
 
 
+# ── A THIN COLLECTION, SAID OUT LOUD ─────────────────────────────────────────
+# The sports-fashion brief for Pinterest (1 Dec) stood on 17 posts. The Set up
+# had written "sports fans" in Must mention, both words had to be in every
+# post, and 93 of the posts the networks returned were thrown out for it —
+# all twenty from Instagram. The reason sat one panel deep in "Behind this
+# brief"; the brief itself just looked thin. Now it is said above the brief.
+_SV_THIN_MAX = 30          # fewer posts than this, and the brief is thin…
+_SV_THIN_SHARE = 0.5       # …when Must mention took at least this share
+_SV_TALLY_SOURCES = ("reddit", "gdelt", "hacker_news", "youtube", "web", "tiktok",
+                     "instagram", "twitter", "pinterest", "question", "archive")
+
+
+def _sv_thin_note(res: dict, n_posts: int) -> dict:
+    """{} — or, when Must mention took most of what the networks returned and
+    the brief is left with few posts: {"kept", "dropped", "before", "focus",
+    "both"} ("both" is a several-word alternative, which needs every word)."""
+    if not isinstance(res, dict):
+        return {}
+    t = ((res.get("_diag") or {}).get("tally") or {}) if isinstance(res.get("_diag"), dict) else {}
+    try:
+        dropped = int(t.get("without the focus words") or 0)
+        n_posts = int(n_posts or 0)
+    except (TypeError, ValueError):
+        return {}
+    if dropped <= 0 or n_posts >= _SV_THIN_MAX:
+        return {}
+    before = t.get("before the focus words")
+    if isinstance(before, bool) or not isinstance(before, int) or before <= 0:
+        # Briefs from before 1 Dec did not count it: what the sources returned,
+        # less what the window and the duplicate check had already taken.
+        def _n(v):
+            return v if isinstance(v, int) and not isinstance(v, bool) else 0
+        before = (sum(_n(v) for k, v in t.items() if k in _SV_TALLY_SOURCES)
+                  - _n(t.get("older than the window")) - _n(t.get("duplicates removed")))
+    before = max(before, dropped)
+    if dropped < _SV_THIN_SHARE * before:
+        return {}
+    focus = str(((res.get("_meta") or {}).get("focus") or "")).strip()
+    items = _lhref.focus_items(focus) if (_lhref and focus) else []
+    both = next((" ".join(w) for w in items if len(w) > 1), "")
+    return {"kept": n_posts, "dropped": dropped, "before": before, "focus": focus, "both": both}
+
+
+def _sv_thin_text(n: dict) -> str:
+    """The sentence above the brief, from _sv_thin_note."""
+    s = (f"Only {n['kept']} post{'s' if n['kept'] != 1 else ''} reached this brief: Must mention"
+         + (f" “{n['focus']}”" if n.get("focus") else "")
+         + f" removed {n['dropped']} of the {n['before']} the networks returned.")
+    if n.get("both"):
+        s += (f" “{n['both']}” needs every one of its words in the same post. Separate the "
+              f"alternatives with commas — the things people post about, not who they are — "
+              f"and run it again.")
+    else:
+        s += " Add alternatives separated by commas, or loosen it, and run it again."
+    return s
+
+
 def _sv_question_queries(question: str, brand: str, category: str, product: str,
                          market: str) -> list:
     """The Refine question as 2-3 searches. Empty on any failure: the scan then
@@ -6469,6 +6526,8 @@ def _sv_gather(search_terms: str, active: str, market: str = DEFAULT_MARKET,
         return False
 
     if _fitems:
+        # What reached the gate, for the "thin collection" line (1 Dec).
+        tally["before the focus words"] = len(out)
         _keep = [sg for sg in out
                  if _focus_ok(f"{sg.get('title', '')} {sg.get('content', '')}")]
         if len(_keep) < len(out):
@@ -8848,8 +8907,10 @@ def _sv_diagnostics(res: dict):
                     _bn_txt = (" — " + ", ".join(f"{k_} {v_}" for k_, v_ in
                                                   sorted(_bn.items(), key=lambda x: -x[1]))
                                if isinstance(_bn, dict) and _bn else "")
-                    _rows.append(f"{'must mention':14} -{_t['without the focus words']} without "
-                                 f"the focus words (dropped){_bn_txt}")
+                    _of = _t.get("before the focus words")
+                    _rows.append(f"{'must mention':14} -{_t['without the focus words']}"
+                                 + (f" of {_of}" if isinstance(_of, int) and _of > 0 else "")
+                                 + f" without the focus words (dropped){_bn_txt}")
                 # Pinterest's own Trends API — a lane of its own, outside the tally.
                 _pd = (_result or {}).get("_pinterest")
                 if isinstance(_pd, dict) and _pd:
@@ -11971,14 +12032,20 @@ button[kind="primary"], [data-testid="stBaseButton-primary"],
    curation panel and the board sat flush against the window while everything
    above and below them held the 1120px measure. Same rule, same measure — they
    are ordinary light-page sections like the Archive, not full-bleed bands. */
-.st-key-svtop, .st-key-svbot, .st-key-svcur, .st-key-svboard, .st-key-svedit, .st-key-svnext, .lh-footer {{
+.st-key-svtop, .st-key-svbot, .st-key-svcur, .st-key-svboard, .st-key-svedit, .st-key-svnext, .st-key-svthin, .lh-footer {{
   padding-left:max(60px, calc((100% - 1120px) / 2)) !important;
   padding-right:max(60px, calc((100% - 1120px) / 2)) !important;
 }}
 @media (max-width: 820px) {{
-  .st-key-svtop, .st-key-svbot, .st-key-svcur, .st-key-svboard, .st-key-svedit, .st-key-svnext, .lh-footer {{
+  .st-key-svtop, .st-key-svbot, .st-key-svcur, .st-key-svboard, .st-key-svedit, .st-key-svnext, .st-key-svthin, .lh-footer {{
     padding-left:20px !important; padding-right:20px !important; }}
 }}
+/* Thin collection: a ruled line of the page, not a coloured alert box */
+.sv-thin {{ font-family:{_sans}; font-size:13px; line-height:1.5; color:{_ink};
+  border-top:1.5px solid {_ink}; border-bottom:1.5px solid {_ink}; padding:10px 0; }}
+.sv-thin b {{ font-size:10px; letter-spacing:.16em; text-transform:uppercase; color:{_blue};
+  margin-right:12px; }}
+.st-key-svthin [data-testid="stMarkdownContainer"] {{ margin-bottom:0 !important; }}
 /* Ask next: the columns centre the line on its button, so no nudge from the top.
    Streamlit pulls every markdown block up by 16px at the bottom (measured: the
    block shrank to 5px and the line sat 8px under the button's middle). */
@@ -12928,6 +12995,15 @@ button[kind="primary"], [data-testid="stBaseButton-primary"],
             print(f"[overview] trend history unavailable: {_aexc}")
             _ages, _faded = [], []
         # (The Tideline was computed further up, before the diagnostic panels.)
+        # THIN COLLECTION — when Must mention threw out most of what the
+        # networks returned, the brief says so before anyone reads it (1 Dec).
+        # For the team, like the panels it summarises: a client's link stays clean.
+        if _show_diag:
+            _thin = _sv_thin_note(_res, len(_sigs or []))
+            if _thin:
+                with st.container(key="svthin"):
+                    st.markdown(f'<div class="sv-thin"><b>Thin collection</b>'
+                                f'{e(_sv_thin_text(_thin))}</div>', unsafe_allow_html=True)
         # ASK NEXT — the follow-up the answer raised, one click from the field.
         _qn = ""
         if _lhref and isinstance(_res.get("_question"), dict):

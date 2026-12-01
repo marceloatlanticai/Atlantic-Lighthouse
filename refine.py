@@ -149,13 +149,33 @@ Answer ONLY with JSON:
 
 brand: the brand the brief is for, as written ("Puma"). When the request asks how people use, see or talk about a company, platform or app, that company is the brand ("How do WNBA fans use Pinterest…" → "Pinterest"), never part of the product. Empty if the request names none.
 category: the category it competes in, 1 to 3 words ("Basketball footwear"). When the brand is a platform, app or media company and the request is about a subject on it ("How do WNBA fans use Pinterest…"), the category and the product name THAT SUBJECT ("Womens Sports", "WNBA"), never the platform itself ("Social media", "Social platform").
-product: the specific product, 1 to 3 words ("Basketball shoes").
+product: the specific product, 1 to 3 words ("Basketball shoes") — one thing, never a list.
 market: exactly one of {mk}, or "" if the request does not say.
 window_months: one of {wn} when the request gives a period ("last 6 months" is 6, "this year" is 12, "the past two years" is 24), otherwise null.
 competitors: the competitors the request names, comma-separated. If it names none, the 3 or 4 obvious ones for this category in this market.
-focus: the words every post must mention to be about this — usually the sport, league, occasion or audience that the product word alone does not carry ("basketball" when the product is sneakers). Comma-separated alternatives that all name that SAME subject, because any one of them lets a post in: what the question asks about (looks, watch parties, prices, a comparison) is never an alternative — it belongs in question. Empty when the product already says it, except when the brand is a platform: then the subject is the focus too ("WNBA, women's basketball" for WNBA fans on Pinterest).
+focus: the words every post must mention to be about this — usually the sport, league, occasion or audience that the product word alone does not carry ("basketball" when the product is sneakers). Comma-separated alternatives that all name that SAME subject, because any one of them lets a post in: what the question asks about (looks, watch parties, prices, a comparison) is never an alternative — it belongs in question. Never an audience or a broad word ("sports fans", "consumers", "fans", "style", "fashion"): posts rarely say who they are for, so name the things people post about ("jersey, tunnel fit, game day outfit" for how sports fans dress). Empty when the product already says it, except when the brand is a platform: then the subject is the focus too ("WNBA, women's basketball" for WNBA fans on Pinterest).
 question: the one specific question the request asks of the networks ("How are women hoopers reacting to Puma's signature line?"). Empty if the request only names the subject.
 Never invent a brand. Keep the user's own words where you can."""
+
+
+# Who a post is for, never what it is about. In Must mention they turn every
+# alternative into a demand nobody writes: the sports-fashion brief for
+# Pinterest (1 Dec) got "sports fans", both words had to be in each post, and
+# 93 posts — all twenty from Instagram — were thrown out for it.
+_AUDIENCE = frozenset("""fan fans consumer consumers user users shopper shoppers customer customers
+audience audiences follower followers lover lovers enthusiast enthusiasts buyer buyers viewer viewers
+folks everyone""".split())
+
+
+def _clean_focus(text: str) -> str:
+    """The model's Must mention without audience words: "sports fans" →
+    "sports", "WNBA fans, women's basketball" → "wnba, women basketball"."""
+    out = []
+    for words in focus_items(text):
+        kept = [w for w in words if w not in _AUDIENCE]
+        if kept and kept not in out:
+            out.append(kept)
+    return focus_text(out)
 
 
 def clean_setup(obj: dict, markets: list, windows: list) -> dict:
@@ -173,14 +193,18 @@ def clean_setup(obj: dict, markets: list, windows: list) -> dict:
         w = 0
     comps = list(dict.fromkeys(c.strip() for c in re.split(r"[,;]", s("competitors", 240))
                                if c.strip()))
+    # ONE PRODUCT. A list ("Sports jerseys, game day outfits, tunnel-walk
+    # fits", 1 Dec) went into every search as one long phrase; the first item
+    # is the product, the rest belongs to the question.
+    prod = (re.split(r"\s*[,;/|]\s*", s("product", 120)) or [""])[0].strip()[:60]
     return {
         "brand": s("brand", 60),
         "category": s("category", 60),
-        "product": s("product", 60),
+        "product": prod,
         "market": next((k for k in markets if k.lower() == m), ""),
         "window": w if w in windows else 0,
         "competitors": ", ".join(comps[:8]),
-        "focus": focus_text(focus_items(s("focus", 160))),
+        "focus": _clean_focus(s("focus", 160)),
         "question": s("question", 220),
     }
 
