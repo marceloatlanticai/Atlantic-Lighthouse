@@ -5873,14 +5873,28 @@ def _sv_ig_tags(brand: str, topic: str, product: str = "", focus: str = "",
     if not subject:
         return []
     where = market if market and market != "Worldwide" else "the world"
+    # THE TAG MUST CARRY THE MUST MENTION (1 Dec). Every Instagram post comes
+    # with its tags in the caption, so a tag that carries the Must mention lets
+    # all its posts through the gate, and one that does not mostly wastes them:
+    # the sports-fashion brief asked for #gameday next to #jerseyoutfit, and
+    # Must mention threw out 17 of Instagram's 20 posts — game posts, not outfits.
+    fitems = _lhref.focus_items(focus) if (_lhref and focus) else []
+    carry = ""
+    if fitems:
+        carry = ("Every tag must carry the Must mention, one of: "
+                 + " | ".join(" ".join(w) for w in fitems)
+                 + " — written into the tag (for \"jersey, game day outfit\": #jerseyoutfit, "
+                   "#gamedayoutfit, never the broader #gameday). Posts under a broader tag are "
+                   "thrown out for not mentioning it.\n")
     prompt = (
         "Instagram hashtags for a brand-strategy scan of what people post.\n"
         f"Brand being studied (never use it): {brand or '—'}\n"
         f"Topic: {topic or '—'} · Product: {product or '—'} · Market: {where}\n"
         f"Must mention: {focus or '—'}\n"
         f"The brief's own searches: {'; '.join((queries or [])[:3]) or '—'}\n\n"
-        f"Give the 4 hashtags real people in {where} use most when they post about "
+        f"Give the 6 hashtags real people in {where} use most when they post about "
         f"{subject} — tags with many public posts, in the language people there post in.\n"
+        + carry +
         "Never: brand or company names, platform names (Instagram, TikTok, Pinterest, X, "
         "Facebook, YouTube), marketing words (#socialmedia, #marketing, #business, #ai), "
         "or one-word generics (#sports, #media, #love, #fyp).\n"
@@ -5911,6 +5925,17 @@ def _sv_ig_tags(brand: str, topic: str, product: str = "", focus: str = "",
             continue
         if t not in out:
             out.append(t)
+    if fitems:
+        # Only the tags that carry it; when the model gives fewer than two,
+        # the Must mention itself, glued into a tag (#gamedayoutfit).
+        keep = [t for t in out if _lhref.focus_hit(t, fitems)]
+        if len(keep) < 2:
+            for w in fitems:
+                g = re.sub(r"[^\w]", "", "".join(w).lower())
+                if (3 <= len(g) <= 40 and g not in keep and g not in _SV_IG_NEVER
+                        and not any(p in g for p in _SV_IG_PLATFORMS) and not any(b in g for b in own)):
+                    keep.append(g)
+        out = keep
     return out[:4] if len(out) >= 2 else []
 
 
