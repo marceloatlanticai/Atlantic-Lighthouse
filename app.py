@@ -197,6 +197,14 @@ def _public_url(params: str) -> str:
     return f"{PUBLIC_BASE_URL}/?{params}" if PUBLIC_BASE_URL else f"?{params}"
 
 
+# Where "The Lighthouse ↗" goes (1 Dec): the public home. A relative link
+# resolved against the iframe and opened the raw ".../~/+/?" streamlit.app
+# address. Only the home link: the Archive and client links keep following
+# PUBLIC_BASE_URL. HOME_URL in the secrets overrides it.
+HOME_URL = (os.environ.get("HOME_URL", "").strip() or PUBLIC_BASE_URL
+            or "https://atlantic-lighthouse.com").rstrip("/") + "/"
+
+
 SCAN_PAUSED_MSG = os.environ.get(
     "SCAN_PAUSED_MSG",
     "The Apify allowance for this cycle is used up and the paid plan is being "
@@ -620,19 +628,18 @@ st.markdown("""
    streamlit.io links, so that last selector can't catch anything of ours.
 
    Note: this only reaches the badge if it is drawn INSIDE the app document.
-   If Streamlit ever moves it to the hosting page, no CSS from in here can
-   touch it and the real fix is the move off Community Cloud. */
-@media (max-width: 820px) {
-  [class*="viewerBadge"],
-  [class*="_profileContainer_"],
-  [class*="_profilePreview_"],
-  [data-testid="stAppViewerBadge"],
-  .stAppHostedBadge,
-  a[href*="streamlit.io"],
-  div:has(> a[href*="streamlit.io"]) {
-    display: none !important; visibility: hidden !important;
-    opacity: 0 !important; pointer-events: none !important; }
-}
+   Today (1 Dec) it is drawn on the hosting page, which no CSS from in here can
+   touch: _hide_cloud_badge reaches it by script. This stays for the day it
+   moves back in. Every width now, not only phones (João, 1 Dec). */
+[class*="viewerBadge"],
+[class*="_profileContainer_"],
+[class*="_profilePreview_"],
+[data-testid="stAppViewerBadge"],
+.stAppHostedBadge,
+a[href*="streamlit.io"],
+div:has(> a[href*="streamlit.io"]) {
+  display: none !important; visibility: hidden !important;
+  opacity: 0 !important; pointer-events: none !important; }
 
 /* ── Global CSS variable override — force light theme vars so Streamlit
    elements that inherit --background-color don't render dark-on-dark ── */
@@ -1014,76 +1021,77 @@ div[data-baseweb="popover"],
 
 
 def _hide_cloud_badge() -> None:
-    """Hide the Community Cloud viewer badge on phones.
+    """Hide the Community Cloud badge — the coral mark and the creator's
+    avatar, bottom right — on every screen.
 
-    The CSS above did not reach it, which points at the badge living inside a
-    shadow root — page stylesheets do not cross that boundary. This runs a
-    script instead, from inside a component iframe: srcdoc + allow-same-origin
-    means it is same-origin with the app, so it can reach window.parent.document
-    (the auto-fit script already relies on that same access).
+    IT LIVES ON THE PAGE AROUND THE APP. Measured in the published app (1 Dec):
+    Community Cloud draws the app inside an iframe and puts the badge
+    (`a._viewerBadge_…`, `div._profileContainer_…`) on the hosting page, so
+    neither this app's CSS nor a script looking in window.parent (the app's own
+    document) ever reached it. That page is on the same origin as the app, so a
+    script from inside a component iframe (srcdoc + allow-same-origin) can reach
+    window.top. It used to run on phones only, where the badge sat on top of
+    the content; João (1 Dec) wants it off the screen in the room as well.
 
-    It sweeps the light DOM and recurses into every open shadow root. Two
-    guards keep it cheap and safe:
-      · the sweep is debounced, because a MutationObserver on the Streamlit app
-        fires on every rerender and walking the whole tree each time is costly;
-      · only the matched node and a parent that also looks like part of the
-        badge are hidden, so a stray match can never blank a real container.
+    It sweeps the light DOM and every open shadow root, debounced, and hides
+    only the matched node and a parent that also looks like part of the badge,
+    so a stray match can never blank a real container.
 
-    Phone detection is width OR touch: a phone set to "request desktop site"
-    reports a ~1000px viewport, which is exactly the case a plain media query
-    misses.
+    ?badge=1 on the address leaves it alone — the owner's way back to "Manage
+    app" (share.streamlit.io works too).
     """
     js = """<script>
 (function () {
-  var d, w;
-  try { w = window.parent; d = w.document; } catch (e) { return; }
-  if (!d) return;
+  var docs = [], wins = [];
+  function add(w) {
+    try { var d = w.document; if (d && docs.indexOf(d) < 0) { docs.push(d); wins.push(w); } }
+    catch (e) {}
+  }
+  add(window.parent);          // the app's document
+  add(window.top);             // the hosting page, where Community Cloud draws the badge
+  if (!docs.length) return;
+  try { if (/[?&]badge=1(&|$)/.test(window.top.location.search)) return; } catch (e) {}
 
   var SEL = ['[class*="viewerBadge"]', '[class*="_profileContainer_"]',
              '[class*="_profilePreview_"]', '[data-testid="stAppViewerBadge"]',
              '.stAppHostedBadge', 'a[href*="streamlit.io"]'];
   var BADGEISH = /viewerBadge|_profileContainer_|_profilePreview_|HostedBadge/;
 
-  function isPhone() {
-    try { return w.innerWidth <= 820 || ('ontouchstart' in w) || w.navigator.maxTouchPoints > 0; }
-    catch (e) { return false; }
-  }
-  function kill(el) {
+  function kill(d, el) {
     el.style.setProperty('display', 'none', 'important');
     var p = el.parentElement;
-    if (p && p !== d.body && BADGEISH.test(p.className || '')) {
+    if (p && p !== d.body && BADGEISH.test(String(p.className || ''))) {
       p.style.setProperty('display', 'none', 'important');
     }
   }
-  function sweep(root, depth) {
+  function sweep(d, root, depth) {
     if (depth > 6) return;
     SEL.forEach(function (s) {
       var found;
       try { found = root.querySelectorAll(s); } catch (e) { return; }
-      Array.prototype.forEach.call(found, kill);
+      Array.prototype.forEach.call(found, function (el) { kill(d, el); });
     });
     var all;
     try { all = root.querySelectorAll('*'); } catch (e) { return; }
     Array.prototype.forEach.call(all, function (el) {
-      if (el.shadowRoot) sweep(el.shadowRoot, depth + 1);
+      if (el.shadowRoot) sweep(d, el.shadowRoot, depth + 1);
     });
   }
 
   var pending = null;
-  function run() {
-    if (!isPhone()) return;
-    sweep(d, 0);
-  }
+  function run() { docs.forEach(function (d) { sweep(d, d, 0); }); }
   function schedule() {
     if (pending) return;
     pending = setTimeout(function () { pending = null; run(); }, 250);
   }
 
   run();
-  try { new w.MutationObserver(schedule).observe(d.body, { childList: true, subtree: true }); }
+  // The hosting page draws the badge when it likes; the app's own page is
+  // left unobserved — it rerenders all the time and never holds the badge.
+  var top = wins[wins.length - 1], topDoc = docs[docs.length - 1];
+  try { new top.MutationObserver(schedule).observe(topDoc.body, { childList: true, subtree: true }); }
   catch (e) {}
-  try { w.addEventListener('resize', schedule); } catch (e) {}
-  [300, 1200, 3000].forEach(function (t) { setTimeout(run, t); });
+  [300, 1200, 3000, 8000].forEach(function (t) { setTimeout(run, t); });
 })();
 </script>"""
     try:
@@ -15300,7 +15308,7 @@ def render_session_room() -> bool:
         return True
 
     st.markdown(f'<div class="rm-top"><div class="rm-eyebrow">The Lighthouse · Session room</div>'
-                f'<a class="rm-back" href="{_public_url("")}" target="_blank" rel="noopener">'
+                f'<a class="rm-back" href="{HOME_URL}" target="_blank" rel="noopener">'
                 f'The Lighthouse ↗</a></div>', unsafe_allow_html=True)
     if _live:
         st.markdown(f'<div class="rm-warn">The session with <b>{e(_live.get("client_name", ""))}</b> '
@@ -16925,7 +16933,7 @@ def _lv_top(back_label: str = "", back_params: Optional[dict] = None) -> None:
     st.markdown(f'<div class="rm-top">{_brand}<span class="lv-links">'
                 f'<a class="rm-back" href="{_public_url("view=guide")}" target="_blank" rel="noopener">'
                 f'How it works ↗</a>'
-                f'<a class="rm-back" href="{_public_url("")}" target="_blank" rel="noopener">'
+                f'<a class="rm-back" href="{HOME_URL}" target="_blank" rel="noopener">'
                 f'The Lighthouse ↗</a></span></div>', unsafe_allow_html=True)
     if back_label and st.button(back_label, key="lv_back"):
         for k in ("id", "mode", "client"):
