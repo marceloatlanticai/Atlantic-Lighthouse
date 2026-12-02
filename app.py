@@ -5475,15 +5475,21 @@ def _sv_voice_on() -> bool:
 
 
 def _sv_voice_prompt(rows: list, brand: str, category: str, product: str = "",
-                     politics_ok: bool = False, about: str = "") -> str:
+                     politics_ok: bool = False, about: str = "", question: str = "") -> str:
     topic = (product or category or "the category").strip()
     # THE QUESTION COUNTS TOO (2 Dec): a brief that asks about a behaviour
     # ("burnout from endless feeds", "planning offline") had 53 of 58 posts
     # thrown out as "names the subject, says nothing about it" — the posts were
     # about the question, not about what the brand sells. They belong.
-    about = re.sub(r"\s+", " ", str(about or "")).strip()[:400]
-    asked = (f"A post ALSO belongs when a person speaks to what this brief asks about — «{about}» — "
-             f"even if it never names {topic} or {brand or 'the brand'}.\n") if about else ""
+    #   …but the first real run with it (2 Dec, 14:16) let in posts that only
+    # shared a WORD with the brief: "saving" money, "burnout" from a job. The
+    # model reads the QUESTION's meaning now, not the list of search words.
+    about = re.sub(r"\s+", " ", str(question or about or "")).strip()[:400]
+    asked = (f"A post ALSO belongs when a person speaks to the question this brief asks — «{about}» — "
+             f"even if it never names {topic} or {brand or 'the brand'}. It has to be about what the "
+             f"question means, not just share a word with it: the same word in another sense does NOT "
+             f"belong (saving money when the question means saving ideas; burnout from a job when it "
+             f"means burnout from feeds).\n") if about else ""
     subj = f"{brand} ({category})" if brand and category else (brand or category or topic)
     listing = "\n".join(f"[{i}] {net}: {txt}" for i, net, txt in rows)
     politics = ("" if politics_ok else
@@ -5550,7 +5556,7 @@ def _sv_voice_read(raw: str, ids: set) -> tuple:
 
 
 def _sv_voice_check(signals: list, brand: str, category: str, product: str = "",
-                    about: str = "") -> dict:
+                    about: str = "", question: str = "") -> dict:
     """Which social posts are not about the subject. Thread-safe (no st.*);
     never raises. {"checked", "drop": {index: why}, "secs", "model", "error",
     "skipped", "politics"} — indexes point into `signals`, the list the brief
@@ -5592,7 +5598,8 @@ def _sv_voice_check(signals: list, brand: str, category: str, product: str = "",
             model=CLAUDE_MODEL_FAST, max_tokens=4000,
             system="You screen social posts for relevance and answer only with the JSON asked for.",
             messages=[{"role": "user", "content": _sv_voice_prompt(rows, brand, category, product,
-                                                                   politics_ok=politics_ok, about=about)}])
+                                                                   politics_ok=politics_ok, about=about,
+                                                                   question=question)}])
         drop, how = _sv_voice_read(_msg_text(r), {i for i, _n, _x in rows})
     except Exception as exc:
         # The model's answer is lost; the subreddits were read by address.
@@ -12881,7 +12888,8 @@ button[kind="primary"], [data-testid="stBaseButton-primary"],
             _voice_ex = _VoiceTP(max_workers=1)
             _f_voice = _voice_ex.submit(_sv_voice_check, _signals, _in_brand or _active,
                                         _in_cat or _prof["category"], _in_prod,
-                                        f"{_in_focus or ''} {_in_q or ''}") if _signals else None
+                                        f"{_in_focus or ''} {_in_q or ''}",
+                                        (_in_q or "").strip()) if _signals else None
             if _signals:
                 try:
                     # The competitors ON SCREEN, not the sidebar client's.
@@ -15939,7 +15947,7 @@ def _lv_dig_worker(jid: str, p: dict, outlets: list, lets: list, archive: list) 
         lens_figs = list(figs) + (_lhpin.as_figures(pin) if (_lhpin and pin) else [])
         # Posts that only name the category never become a part's evidence.
         _stage("Reading which posts are really about it…")
-        voice = _sv_voice_check(sigs, brand, cat, prod, f"{focus or ''} {q or ''}")
+        voice = _sv_voice_check(sigs, brand, cat, prod, f"{focus or ''} {q or ''}", (q or "").strip())
         _vd = (voice or {}).get("drop") or {}
         if not _lc_has("parse_parts", "split_pool"):
             raise RuntimeError("live_core.py on the server is older than app.py — upload it with app.py")

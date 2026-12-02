@@ -215,6 +215,12 @@ def clean_setup(obj: dict, markets: list, windows: list) -> dict:
     # fits", 1 Dec) went into every search as one long phrase; the first item
     # is the product, the rest belongs to the question.
     prod = (re.split(r"\s*[,;/|]\s*", s("product", 120)) or [""])[0].strip()[:60]
+    # NOT THE BRAND AGAIN (2 Dec): "Pinterest · Social platforms · Pinterest" —
+    # the product is what the brand sells or the subject, never its own name.
+    if prod and prod.lower() == s("brand", 60).lower():
+        prod = ""
+    # AT MOST FOUR alternatives, as the prompt asks; the model gave six.
+    focus = focus_text(focus_items(_clean_focus(s("focus", 160)))[:4])
     return {
         "brand": s("brand", 60),
         "category": s("category", 60),
@@ -222,7 +228,7 @@ def clean_setup(obj: dict, markets: list, windows: list) -> dict:
         "market": next((k for k in markets if k.lower() == m), ""),
         "window": w if w in windows else 0,
         "competitors": ", ".join(comps[:8]),
-        "focus": _clean_focus(s("focus", 160)),
+        "focus": focus,
         "question": s("question", 220),
     }
 
