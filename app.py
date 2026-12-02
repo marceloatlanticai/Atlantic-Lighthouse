@@ -5475,8 +5475,15 @@ def _sv_voice_on() -> bool:
 
 
 def _sv_voice_prompt(rows: list, brand: str, category: str, product: str = "",
-                     politics_ok: bool = False) -> str:
+                     politics_ok: bool = False, about: str = "") -> str:
     topic = (product or category or "the category").strip()
+    # THE QUESTION COUNTS TOO (2 Dec): a brief that asks about a behaviour
+    # ("burnout from endless feeds", "planning offline") had 53 of 58 posts
+    # thrown out as "names the subject, says nothing about it" — the posts were
+    # about the question, not about what the brand sells. They belong.
+    about = re.sub(r"\s+", " ", str(about or "")).strip()[:400]
+    asked = (f"A post ALSO belongs when a person speaks to what this brief asks about — «{about}» — "
+             f"even if it never names {topic} or {brand or 'the brand'}.\n") if about else ""
     subj = f"{brand} ({category})" if brand and category else (brand or category or topic)
     listing = "\n".join(f"[{i}] {net}: {txt}" for i, net, txt in rows)
     politics = ("" if politics_ok else
@@ -5487,8 +5494,8 @@ def _sv_voice_prompt(rows: list, brand: str, category: str, product: str = "",
 
 {topic} here means what {brand or "the brand"} sells, and the brands that compete with it.
 A post belongs there when a PERSON says something about {topic}: their experience, opinion, habit, question, recipe, review, joke, complaint — or a creator, a reviewer or a news outlet reporting on it.
-List the posts that do NOT belong:
-- a post about something else altogether that does not involve {topic}: another drink or product, a recipe that does not use it, an app feature, a wedding venue, a server invitation;
+{asked}List the posts that do NOT belong:
+- a post about something else altogether that does not involve {topic}{" nor what the brief asks about" if about else ""}: another drink or product, a recipe that does not use it, an app feature, a wedding venue, a server invitation;
 - a passing mention: {topic} named in a story about something else (an accident or a spill, a party where it was not served, a song lyric);
 - an AI image caption or a mood-board line;
 - spam or a giveaway;
@@ -5585,7 +5592,7 @@ def _sv_voice_check(signals: list, brand: str, category: str, product: str = "",
             model=CLAUDE_MODEL_FAST, max_tokens=4000,
             system="You screen social posts for relevance and answer only with the JSON asked for.",
             messages=[{"role": "user", "content": _sv_voice_prompt(rows, brand, category, product,
-                                                                   politics_ok=politics_ok)}])
+                                                                   politics_ok=politics_ok, about=about)}])
         drop, how = _sv_voice_read(_msg_text(r), {i for i, _n, _x in rows})
     except Exception as exc:
         # The model's answer is lost; the subreddits were read by address.
@@ -5605,6 +5612,30 @@ def _sv_voice_check(signals: list, brand: str, category: str, product: str = "",
             "secs": round(_t.time() - t0, 1), "model": CLAUDE_MODEL_FAST, "read": how}
 
 
+try:
+    _SV_NUMBERS_TIMEOUT = float(max(30, min(240, int(os.environ.get("LH_NUMBERS_TIMEOUT", "") or 120))))
+except ValueError:
+    _SV_NUMBERS_TIMEOUT = 120.0
+# How long the scan and the dig wait for the figures once everything else is
+# home: the search's own ceiling plus the page checks (25 s), with air.
+_SV_NUMBERS_WAIT = _SV_NUMBERS_TIMEOUT + 30
+
+
+def _sv_numbers_why(numbers: dict) -> str:
+    """Why By the numbers came back empty, in a few words — "" when it has
+    figures. The brief says it at length; the dig's line needs it short."""
+    nb = numbers if isinstance(numbers, dict) else {}
+    if nb.get("items"):
+        return ""
+    if nb.get("error"):
+        return str(nb["error"])[:140]
+    drp = nb.get("dropped") or []
+    if drp:
+        return (f"{len(drp)} came back but {'none was' if len(drp) == 1 else 'none were'} "
+                "kept — too old for the window or not found again on the page")
+    return "the trusted sources had no figure in the window"
+
+
 def _sv_gather_numbers(brand: str, category: str, product: str, market: str,
                        months: int, competitors: str = "", focus: str = "") -> dict:
     """Figures for the brief, checked. Runs in a worker thread; never raises
@@ -5622,8 +5653,11 @@ def _sv_gather_numbers(brand: str, category: str, product: str, market: str,
         import anthropic
         try:
             # A ceiling of our own: the SDK's default is ten minutes, and the
-            # scan waits on this lane before writing the brief.
-            client = anthropic.Anthropic(api_key=key, timeout=60.0, max_retries=1)
+            # scan waits on this lane before writing the brief. 120 s, not 60
+            # (2 Dec): four web searches and the answer can pass a minute when
+            # the dig runs its four parts at the same time, and a timeout
+            # left the Oatly dig with "0 figures" and no reason given.
+            client = anthropic.Anthropic(api_key=key, timeout=_SV_NUMBERS_TIMEOUT, max_retries=1)
         except TypeError:
             client = anthropic.Anthropic(api_key=key)
         _mk = MARKETS.get(market, MARKETS[DEFAULT_MARKET])
@@ -12810,7 +12844,7 @@ button[kind="primary"], [data-testid="stBaseButton-primary"],
                     # Normally home already: it started first and its worst case
                     # (four searches, then up to 25s of page reads) is under the
                     # nine sources' usual time.
-                    _numbers = _f_numbers.result(timeout=90) or {}
+                    _numbers = _f_numbers.result(timeout=_SV_NUMBERS_WAIT) or {}
                 except Exception as _nexc:
                     _numbers = {"items": [], "error": f"the figures did not arrive "
                                                       f"({type(_nexc).__name__})"}
@@ -15856,6 +15890,8 @@ def _lv_dig_worker(jid: str, p: dict, outlets: list, lets: list, archive: list) 
         prog["stage"] = x
 
     def _src(name, count, why=""):      # _sv_gather calls this from this thread
+        if str(name).startswith("__"):  # the gatherer's own "__start__" tick, not a source
+            return
         prog["src"][str(name)] = count
 
     try:
@@ -15887,7 +15923,7 @@ def _lv_dig_worker(jid: str, p: dict, outlets: list, lets: list, archive: list) 
                 print(f"[live] newsletters: {lexc}")
                 let_sigs, let_outs = [], []
             try:
-                numbers = f_num.result(timeout=90) or {}
+                numbers = f_num.result(timeout=_SV_NUMBERS_WAIT) or {}
             except Exception as nexc:
                 numbers = {"items": [], "error": f"the figures did not arrive ({type(nexc).__name__})"}
             try:
@@ -15952,6 +15988,7 @@ def _lv_dig_worker(jid: str, p: dict, outlets: list, lets: list, archive: list) 
             rid = _sv_save_brief(brand, res, sigs)
         _sc.JOBS.finish(jid, {"parts": parts, "report_id": rid, "n": len(sigs),
                               "n_trade": len(trade_all), "n_figs": len(figs),
+                              "figs_why": _sv_numbers_why(numbers),
                               "n_pins": len((pin or {}).get("items") or [])})
     except Exception as exc:
         _sc.JOBS.finish(jid, error=_lv_job_error(exc))
@@ -16514,7 +16551,7 @@ def _lv_collect(sess: dict) -> bool:
                 _lc.apply_dig(sess, r["parts"], report_id=r.get("report_id", ""), now=_lv_now())
                 d.update(status="done", at=_lv_now(), err="", n=r.get("n", 0),
                          n_trade=r.get("n_trade", 0), n_figs=r.get("n_figs", 0),
-                         n_pins=r.get("n_pins", 0))
+                         figs_why=r.get("figs_why", ""), n_pins=r.get("n_pins", 0))
             else:
                 if r.get("report_id"):
                     d["report_id"] = r["report_id"]
@@ -17420,7 +17457,7 @@ def _lv_prep(sess: dict, user: str) -> None:
     stt = {"prep": "Preparing", "live": "Live", "ended": "Ended"}.get(sess.get("status", ""), "")
     st.markdown(f'<div class="rm-title">{e(sess.get("client_name") or "Live session")}</div>'
                 f'<div class="lv-meta">Live session · created {e(_sv_fmt_date(sess.get("created_at", "")))}'
-                f' by <b>{e(sess.get("created_by", ""))}</b> · '
+                + (f' by <b>{e(sess.get("created_by", ""))}</b>' if sess.get("created_by") else "") + ' · '
                 + (f'<span class="lv">● {e(stt)}</span>' if sess.get("status") == "live" else e(stt))
                 + "</div>", unsafe_allow_html=True)
     if sess.get("_other"):
@@ -17547,6 +17584,8 @@ def _lv_prep(sess: dict, user: str) -> None:
         _pl = lambda n, w: f"{n} {w}{'' if n == 1 else 's'}"
         st.markdown(f'<div class="lv-meta">Dug {e(_sv_fmt_date(d.get("at", "")))} · {_pl(d.get("n", 0), "post")} · '
                     f'{_pl(d.get("n_trade", 0), "article")} · {_pl(d.get("n_figs", 0), "figure")}'
+                    + (f' <span class="lv-why">({e(d["figs_why"])})</span>'
+                       if not d.get("n_figs") and d.get("figs_why") else "")
                     + (f' · {d["n_pins"]} Pinterest search{"" if d["n_pins"] == 1 else "es"}' if d.get("n_pins") else "")
                     + (f' · <a href="{e(_rm_report_url(rid))}" target="_blank" rel="noopener">the full brief ↗</a>'
                        if rid else "") + '. Cut what is weak: nothing goes on the screen that the team has '

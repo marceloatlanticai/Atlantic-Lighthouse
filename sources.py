@@ -916,7 +916,10 @@ def search_numbers(client, model: str, *, brand: str, category: str, product: st
                 err = "Anthropic rate limit reached — the figures will come with the next scan"
             elif "credit balance" in msg:
                 err = "the Anthropic account is out of credit"
-            elif "Connection" in name or "Timeout" in name:
+            elif "Timeout" in name:
+                # Not "could not reach": it was reached and took too long (2 Dec).
+                err = "the search did not answer in time"
+            elif "Connection" in name:
                 err = "could not reach Anthropic"
             else:
                 err = f"the search failed ({name}: {str(exc)[:160]})"
