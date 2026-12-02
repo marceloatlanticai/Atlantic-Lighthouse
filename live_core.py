@@ -1693,6 +1693,23 @@ def _fmt_day(iso: str) -> str:
 # each be left out (sess["leave_opts"]), for a copy that travels further.
 
 REPORT_OPTS = ("transcript", "timeline")
+# THE CLIENT'S COPY STOPS AT "NEXT" (Pat, 2 Dec: "too much info in the brief —
+# it should cut off at Next"). The link and the session screen's PDF carry the
+# final report under the leave-behind only when the team ticks it; the team's
+# own "final report" download on the preparation page always has it.
+FULL_OPT = "full"
+
+
+def wants_full(sess: dict, opts: Optional[dict] = None) -> bool:
+    """Does the link / the screen's PDF carry the session in full? Off unless
+    ticked — older sessions included."""
+    src = opts if isinstance(opts, dict) else (sess or {}).get("leave_opts")
+    return bool((src if isinstance(src, dict) else {}).get(FULL_OPT, False))
+
+
+def without_full(doc: dict) -> dict:
+    """The leave-behind alone — the record saved behind a client's link."""
+    return {k: v for k, v in (doc or {}).items() if k != "full"}
 _RECORDED = {"auto": "Voices told apart by AssemblyAI (EU servers)",
              "tap": "Chrome speech recognition; speakers tapped by the facilitator"}
 _OUTCOME = {"keep": "Kept", "star": "Starred", "kill": "Killed"}
@@ -2403,6 +2420,10 @@ def leave_html(doc: dict, font_css: str = "", standalone: bool = True,
             f'<meta name="viewport" content="width=device-width, initial-scale=1">'
             f'<title>{_e(name)} · {"Final report" if with_full and doc.get("full") else "Leave-behind"} · Lighthouse</title><style>{font_css}{css}'
             f'body{{margin:0;padding:48px max(28px,calc((100% - 860px)/2)) 64px;background:#fff}}'
+            # PAPER MARGINS (Pat's PDF, 2 Dec: the text ran to the edge of the
+            # page). @page holds them on every page; the print dialog keeps
+            # them with Margins on "Default".
+            f'@page{{size:auto;margin:16mm 16mm 18mm}}'
             f'@media print{{body{{padding:0}}}}</style></head><body>{body}'
             + ('<script>window.addEventListener("load",function(){setTimeout(function(){window.print()},400)})</script>'
                if print_on_open else '') + '</body></html>')
@@ -2492,7 +2513,7 @@ LEAVE_CSS = """
 .lb-doc tr.lb-txr em{font-style:normal;font-size:9.5px;letter-spacing:.12em;text-transform:uppercase;color:#999;margin-left:6px}
 .lb-doc .lb-end{margin-top:34px;border-top:1.5px solid #000;padding-top:10px}
 @media (max-width:820px){.lb-doc ol.lb-toc{columns:1}.lb-doc .lb-band .lb-h2{font-size:30px}.lb-doc td.lb-who{width:96px}.lb-doc td.lb-tpart{display:none}}
-@media print{.lb-doc .lb-full{break-before:page;margin-top:0}.lb-doc .lb-part{break-inside:auto}.lb-doc .lb-sub,.lb-doc .lb-lbl{break-after:avoid}}
+@media print{.lb-doc .lb-full{break-before:page;margin-top:0}.lb-doc .lb-part{break-inside:auto}.lb-doc .lb-sub,.lb-doc .lb-lbl{break-after:avoid}.lb-doc .lb-t,.lb-doc ul.lb-ev li{break-inside:avoid}.lb-doc{max-width:none}}
 """
 
 
@@ -2649,7 +2670,7 @@ def live_apply(sess: dict, value, now: Optional[str] = None) -> list:
             eff(("txt",))
         elif t == "leave_opt":
             k_ = str(m.get("k") or "")
-            if k_ in ("transcript", "timeline"):
+            if k_ in REPORT_OPTS or k_ == FULL_OPT:
                 sess.setdefault("leave_opts", {})[k_] = bool(m.get("on"))
         elif t == "consent":
             if not sess.get("consent"):

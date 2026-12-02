@@ -16725,6 +16725,14 @@ def _lv_report(sess: dict, fresh: bool = False) -> dict:
                           if rid else "", when=_lv_now(), tz_name=DISPLAY_TZ)
 
 
+def _lv_wants_full(sess: dict) -> bool:
+    """The final report under the leave-behind in the link and the screen's
+    PDF? Off unless ticked (Pat, 2 Dec: the client's copy stops at Next)."""
+    if _lc_has("wants_full"):
+        return _lc.wants_full(sess)
+    return bool((sess.get("leave_opts") or {}).get("full", False))
+
+
 def _lv_transcript_txt(sess: dict) -> str:
     lines, people, labels = _lv_people(sess)
     return _lc.transcript_text(sess, lines, people, labels, DISPLAY_TZ)
@@ -16734,6 +16742,8 @@ def _lv_make_leave(sess: dict) -> None:
     """Save the final report as it stands — the leave-behind with the session
     under it — and give it a link of its own."""
     doc = _lv_report(sess, fresh=True)
+    if not _lv_wants_full(sess):
+        doc = _lc.without_full(doc) if _lc_has("without_full") else {k: v for k, v in doc.items() if k != "full"}
     lv = sess.setdefault("leave", {})
     tok = lv.get("token") if _lc.valid_token(lv.get("token", "")) else _lc.new_token()
     rec = {"kind": "leave", "live_id": sess["id"], "client_name": sess.get("client_name", ""),
@@ -16827,8 +16837,10 @@ def _lv_state(sess: dict) -> dict:
         name = _lv_slug(doc.get("client"))
         # On screen: the leave-behind; the session in full only when asked.
         leave = {"html": _lc.leave_html(doc, standalone=False, with_full=False, logo=_lh_wordmark()),
-                 "fname": f"lighthouse-{name}-final-report.html", "txt_fname": f"lighthouse-{name}-transcript.txt",
-                 "opts": _lc.report_opts(sess), "counts": _lc.report_counts(doc)}
+                 "fname": f"lighthouse-{name}-{'final-report' if _lv_wants_full(sess) else 'leave-behind'}.html",
+                 "txt_fname": f"lighthouse-{name}-transcript.txt",
+                 "opts": dict(_lc.report_opts(sess), **{"full": _lv_wants_full(sess)}),
+                 "counts": _lc.report_counts(doc)}
 
         def once(kind):
             n = int(st.session_state.get(f"_lv_{kind}") or 0)
@@ -16838,7 +16850,8 @@ def _lv_state(sess: dict) -> dict:
             return 0
         n = once("pdf")
         if n:
-            leave.update(file=_lc.leave_html(doc, font_css=_sv_font_css(), print_on_open=True, logo=_lh_wordmark()),
+            leave.update(file=_lc.leave_html(doc, font_css=_sv_font_css(), print_on_open=True, logo=_lh_wordmark(),
+                                             with_full=_lv_wants_full(sess)),
                          pdf_n=n)
         n = once("full")
         if n:
@@ -17391,8 +17404,8 @@ def _lv_report_panel(sess: dict) -> None:
     st.markdown('<div class="lv-h"><span>5</span>After the session: the final report</div>',
                 unsafe_allow_html=True)
     sid = sess["id"]
-    o = _lc.report_opts(sess)
-    for k in _lc.REPORT_OPTS:
+    o = dict(_lc.report_opts(sess), full=_lv_wants_full(sess))
+    for k in (*_lc.REPORT_OPTS, "full"):
         # The page follows the session (the screen in the room can change them too).
         st.session_state[f"lv_opt_{k}_{sid}"] = o[k]
     doc = _lv_report(sess)
@@ -17409,6 +17422,9 @@ def _lv_report_panel(sess: dict) -> None:
                                            f"{cnt['lines']} lines", f"{cnt['events']} interactions",
                                            "" if ov.get("ended") else "the session has not ended") if x))
                 + "</b></div>", unsafe_allow_html=True)
+    st.checkbox("Put the final report in the client's link and the session screen's PDF — "
+                "off, they stop at Next", key=f"lv_opt_full_{sid}",
+                on_change=_lv_opt_changed, args=(sid, "full"))
     c1, c2 = st.columns(2)
     c1.checkbox(f"The full transcript · {cnt['lines']} lines", key=f"lv_opt_transcript_{sid}",
                 on_change=_lv_opt_changed, args=(sid, "transcript"))
@@ -17416,6 +17432,14 @@ def _lv_report_panel(sess: dict) -> None:
                 on_change=_lv_opt_changed, args=(sid, "timeline"))
     st.caption("What is ticked goes into the PDF and the link. The link changes only when it is saved again.")
     slug = _lv_slug(doc.get("client"))
+    _lb = _lc.without_full(doc) if _lc_has("without_full") else {k: v for k, v in doc.items() if k != "full"}
+    st.download_button("⬇  The leave-behind for the client (PDF) — the brief up to Next",
+                       key=f"lv_rep_lb_{sid}", use_container_width=True,
+                       data=_lc.leave_html(_lb, font_css=_sv_font_css_safe(), print_on_open=True,
+                                           logo=_lh_wordmark()),
+                       file_name=f"lighthouse-{slug}-leave-behind.html", mime="text/html",
+                       help="Open it and choose Print → Save as PDF, with Margins on Default "
+                            "(the print dialog opens by itself).")
     a, b, c3 = st.columns(3)
     with a:
         st.download_button("⬇  The final report (PDF)", key=f"lv_rep_pdf_{sid}", use_container_width=True,
